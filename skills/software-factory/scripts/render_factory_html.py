@@ -640,7 +640,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
           <div class="row-left">
             <div class="row-left" id="kind-filters"></div>
             <label class="muted" for="merged-limit-select" style="display:inline-flex;align-items:center;gap:4px;">
-              確認済み表示
+              完了・確認済み表示
               <select class="select" id="merged-limit-select" style="padding:3px 6px;">
                 <option value="3">3件</option>
                 <option value="5" selected>5件</option>
@@ -1789,6 +1789,11 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       const stack = el("div", "stack");
       doneCards.slice(0, limit).forEach((item) => stack.appendChild(buildGraphicalCard(item, true)));
       box.appendChild(stack);
+      if (doneCards.length > limit) {{
+        const more = el("div", "muted", "+他 " + (doneCards.length - limit) + " 件");
+        more.style.marginTop = "6px";
+        box.appendChild(more);
+      }}
     }};
 
     const renderLeakAlertBanner = () => {{
@@ -1844,7 +1849,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
 
     const renderMap = () => {{
       renderTopology();
-      renderDonePanel("map-needs-action", 6);
+      renderDonePanel("map-needs-action", mergedLimit);
       renderRecentReportsPanel();
 
       // Graphical Repos Card
@@ -1997,7 +2002,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
 
       visibleCols.forEach((col) => {{
         const fullList = cards.filter((c) => c.column === col.id);
-        const list = col.id === "confirmed" ? fullList.slice(0, mergedLimit) : fullList;
+        const list = (col.id === "done" || col.id === "confirmed") ? fullList.slice(0, mergedLimit) : fullList;
         const hiddenCount = fullList.length - list.length;
 
         const colEl = el("div", "col-card" + (col.highlight ? " highlight" : ""));
@@ -2046,7 +2051,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             colEl.appendChild(btn);
           }});
           if (hiddenCount > 0) {{
-            const more = el("div", "muted", "+他あり");
+            const more = el("div", "muted", "+他 " + hiddenCount + " 件");
             more.style.marginTop = "6px";
             colEl.appendChild(more);
           }}
@@ -2355,7 +2360,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
         const parsed = parseInt(mergedSel.value, 10);
         mergedLimit = Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
         playSound("click");
-        renderKanban();
+        renderAll();
       }});
     }}
 
