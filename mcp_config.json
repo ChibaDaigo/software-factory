@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "factory": {
+      "command": "python3",
+      "args": [
+        "-B",
+        "${PLUGIN_ROOT}/mcp/factory_server.py"
+      ]
+    }
+  }
+}

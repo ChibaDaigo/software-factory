@@ -1,0 +1,11 @@
+{
+  "name": "software-factory",
+  "displayName": "Software Factory",
+  "version": "1.4.0",
+  "description": "Zero-server, zero-secret multi-repo autonomous development loop and 4-lane Factory UI (MCP App + Cloud embed) with formal lifecycle verification.",
+  "suggestedPrompts": [
+    "Software Factory の最新盤面を見せて（/software-factory）",
+    "Software Factory の自律サイクルを 1 回実行して（/software-factory）",
+    "新しいリポジトリを Software Factory へ追加して（/software-factory）"
+  ]
+}

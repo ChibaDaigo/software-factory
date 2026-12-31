@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""Zero-dependency Antigravity MCP App stdio server for multi-repo Software Factory (0 servers, 0 secrets)."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import urllib.parse
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(os.environ.get("SOFTWARE_FACTORY_ROOT") or os.environ.get("AGENT_UTILS_ROOT") or Path(__file__).resolve().parents[1]).resolve()
+FACTORY_SCRIPTS = ROOT / "skills" / "software-factory" / "scripts"
+if str(FACTORY_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(FACTORY_SCRIPTS))
+
+import build_mise  # noqa: E402
+import lifecycle_gc  # noqa: E402
+import model_usage  # noqa: E402
+import onboard_repo  # noqa: E402
+import render_factory_html  # noqa: E402
+
+APP_URI = "ui://software-factory/app.html"
+SERVER_INFO = {"name": "software-factory", "version": "1.4.0"}
+PROTOCOL_VERSION = "2025-03-26"
+VALID_LABEL_ACTIONS = {"unblock", "ready", "block", "confirm", "reopen"}
+
+
+def list_tools():
+    return [
+        {
+            "name": "open_factory",
+            "title": "Software Factory",
+            "description": "Open the multi-repo Software Factory Map, animated pipeline, and 4-column Kanban (作業待ち・作業中・完了・確認済み) across registered repositories.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo_id": {"type": "string", "description": "Optional repo id filter"}
+                },
+            },
+            "_meta": {
+                "ui": {"resourceUri": APP_URI},
+                "com.google.antigravity/ui": {
+                    "entrypoints": [
+                        {"type": "aux_pane", "title": "Factory"},
+                        {"type": "global", "title": "Factory"},
+                    ]
+                },
+            },
+        },
+        {
+            "name": "refresh_factory",
+            "title": "Refresh Factory State",
+            "description": "App-only live refresh of multi-repo mise.json via gh CLI.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"repo_id": {"type": "string"}},
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "refresh_usage",
+            "title": "Refresh Antigravity Quota",
+            "description": "App-only tool to refresh Antigravity model quota via `agy usage --json`.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "create_project",
+            "title": "Create & Onboard New Project",
+            "description": "App-only 1-click tool to create a private GitHub repository with develop branch, 4 standard Factory labels, and register it into factory-registry.json using only a project name.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string", "description": "Project display name (ASCII letters/digits used for repo slug)"},
+                    "stack": {"type": "string", "enum": ["node-pnpm", "rust", "python", "custom"]},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "run_lifecycle_gc",
+            "title": "Run Agent Lifecycle GC",
+            "description": "App-only tool to archive finished/merged or stale Needs-you Factory agent conversations (and optionally delete archived conversations past retention TTL).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "apply": {"type": "boolean"},
+                    "allow_delete": {"type": "boolean"},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "create_ready_issue",
+            "title": "Create agent-ready Issue",
+            "description": "App-only tool to create an agent-ready GitHub Issue in a registered Factory repo.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["repo_id", "title"],
+                "properties": {
+                    "repo_id": {"type": "string"},
+                    "title": {"type": "string"},
+                    "body": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["p0", "p1", "p2", "p3"]},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "set_item_priority",
+            "title": "Set Card Priority (P0-P3)",
+            "description": "App-only tool to set priority:p0..p3 label on a PR or Issue so higher-priority items execute first.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["repo_id", "number", "priority"],
+                "properties": {
+                    "repo_id": {"type": "string"},
+                    "number": {"type": "integer", "minimum": 1},
+                    "priority": {"type": "string", "enum": ["p0", "p1", "p2", "p3"]},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "post_comment",
+            "title": "Reply to PR or Issue",
+            "description": "App-only tool to post a reply comment to a PR or Issue in a registered Factory repo, optionally handing it back to the AI queue.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["repo_id", "number", "body"],
+                "properties": {
+                    "repo_id": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["pr", "issue"]},
+                    "number": {"type": "integer", "minimum": 1},
+                    "body": {"type": "string"},
+                    "unblock": {"type": "boolean"},
+                    "is_merged": {"type": "boolean"},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "update_item_label",
+            "title": "Update Factory State Label",
+            "description": "App-only tool to toggle Factory workflow labels (confirm / reopen / ready / unblock / block) on a PR or Issue in a registered Factory repo.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["repo_id", "number", "action"],
+                "properties": {
+                    "repo_id": {"type": "string"},
+                    "number": {"type": "integer", "minimum": 1},
+                    "action": {"type": "string", "enum": ["confirm", "reopen", "unblock", "ready", "block"]},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+    ]
+
+
+def list_resources():
+    return [
+        {
+            "uri": APP_URI,
+            "name": "Software Factory UI",
+            "description": "Multi-repo Factory Map, animated fluid pipeline, and 5-column Kanban UI",
+            "mimeType": "text/html;profile=mcp-app",
+            "_meta": {"ui": {"prefersBorder": False}},
+        }
+    ]
+
+
+def resolve_registered_repo(repo_id, root=None):
+    base = Path(root).resolve() if root else ROOT
+    registry = build_mise.load_registry(base)
+    target = next((r for r in registry.get("repos", []) if r.get("id") == repo_id), None)
+    if target is None:
+        raise ValueError(f"未登録の repo_id です: {repo_id}")
+    return target
+
+
+def validate_item_number(number):
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        raise ValueError("number は 1 以上の整数を指定する")
+    return number
+
+
+def fetch_mise(repo_id=None, fetcher=None, root=None, refresh_usage_flag=False, usage_runner=None):
+    base = Path(root).resolve() if root else ROOT
+    registry = build_mise.load_registry(base)
+    fetch_fn = fetcher or build_mise.fetch_repo_snapshot
+    snapshots = {}
+    for cfg in registry.get("repos", []):
+        if repo_id and cfg["id"] != repo_id:
+            continue
+        snapshots[cfg["id"]] = fetch_fn(cfg["repo"])
+    mise = build_mise.build_factory_mise(registry, snapshots)
+    mise["model_usage"] = model_usage.collect_model_usage(base, refresh=refresh_usage_flag)
+    mise["lifecycle"] = lifecycle_gc.run_gc(mise=mise, dry_run=True)
+    return mise
+
+
+def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
+    """Create a private GitHub repo + develop branch + 4 labels and register in factory-registry.json."""
+    base = Path(root).resolve() if root else ROOT
+    registry_path = base / "templates" / "factory-registry.json"
+    registry = build_mise.load_registry(base, registry_path=registry_path)
+    slug = onboard_repo.slugify_project_name(name)
+    display_name = name.strip()
+    owner = onboard_repo.default_owner_from_registry(registry)
+    exec_fn = runner or subprocess.run
+    if not owner:
+        login_proc = exec_fn(
+            ["gh", "api", "user", "--jq", ".login"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+        if login_proc.returncode != 0 or not login_proc.stdout.strip():
+            raise RuntimeError("GitHub オーナー名を取得できませんでした")
+        owner = login_proc.stdout.strip()
+
+    full_repo = f"{owner}/{slug}"
+    entry = onboard_repo.build_repo_entry(
+        repo_id=slug,
+        name=display_name,
+        repo=full_repo,
+        stack=stack or "node-pnpm",
+        cadence="hourly",
+        integration_branch="develop",
+        production_branch="main",
+    )
+    # Fail fast before mutating remote GitHub state
+    onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=True)
+
+    onboard_repo.create_github_repo(
+        full_repo,
+        visibility="private",
+        integration_branch="develop",
+        dry_run=False,
+        runner=exec_fn,
+    )
+
+    for lbl in registry.get("standard_labels") or []:
+        exec_fn(
+            [
+                "gh", "label", "create", lbl["name"],
+                "--repo", full_repo,
+                "--color", lbl["color"],
+                "--description", lbl["description"],
+                "--force",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=20,
+        )
+
+    onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
+    return {"id": slug, "name": display_name, "repo": full_repo, "url": f"https://github.com/{full_repo}"}
+
+
+def summarize_mise(mise):
+    totals = mise.get("totals", {})
+    repos = ", ".join(r["id"] for r in mise.get("repos", []))
+    return (
+        f"Software Factory ({repos}): queued={totals.get('queued', 0)}, "
+        f"building={totals.get('building', 0)}, done={totals.get('done', 0)}, "
+        f"confirmed={totals.get('confirmed', 0)}"
+    )
+
+
+def create_issue_in_registered_repo(repo_id, title, body="", priority="p2", root=None, runner=None):
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Issue タイトルは空でない文字列を指定する")
+    if body is not None and not isinstance(body, str):
+        raise ValueError("Issue 本文は文字列を指定する")
+    prio = str(priority or "p2").lower()
+    if prio not in build_mise.PRIORITY_RANKS:
+        raise ValueError(f"priority は p0〜p3 を指定する: {priority}")
+    clean_title = title.strip()
+    target = resolve_registered_repo(repo_id, root=root)
+    exec_fn = runner or subprocess.run
+    proc = exec_fn(
+        [
+            "gh", "issue", "create",
+            "--repo", target["repo"],
+            "--title", clean_title,
+            "--body", body or "Software Factory UI から起票した agent-ready チケット。",
+            "--label", "agent-ready",
+            "--label", f"priority:{prio}",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=25,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"gh issue create 失敗: {proc.stderr.strip()}")
+    url = proc.stdout.strip()
+    number = url.rstrip("/").rsplit("/", 1)[-1] if "/" in url else ""
+    return {"repo": target["repo"], "url": url, "issue_number": number, "priority": prio}
+
+
+def set_priority_in_registered_repo(repo_id, number, priority, root=None, runner=None):
+    item_num = validate_item_number(number)
+    prio = str(priority or "").lower()
+    if prio not in build_mise.PRIORITY_RANKS:
+        raise ValueError(f"priority は p0〜p3 を指定する: {priority}")
+    target = resolve_registered_repo(repo_id, root=root)
+    exec_fn = runner or subprocess.run
+    for other in ("p0", "p1", "p2", "p3"):
+        if other != prio:
+            remove_label_if_present(target["repo"], item_num, f"priority:{other}", exec_fn)
+    add_label(target["repo"], item_num, f"priority:{prio}", exec_fn)
+    return {"repo": target["repo"], "number": item_num, "priority": prio}
+
+
+def remove_label_if_present(repo_full_name, number, label_name, exec_fn):
+    encoded = urllib.parse.quote(label_name, safe="")
+    proc = exec_fn(
+        ["gh", "api", "-X", "DELETE", f"repos/{repo_full_name}/issues/{number}/labels/{encoded}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0 and "404" not in (proc.stderr or "") and "Label does not exist" not in (proc.stderr or ""):
+        raise RuntimeError(f"ラベル解除失敗 ({label_name}): {proc.stderr.strip()}")
+
+
+def add_label(repo_full_name, number, label_name, exec_fn):
+    payload = json.dumps({"labels": [label_name]})
+    proc = exec_fn(
+        ["gh", "api", "-X", "POST", f"repos/{repo_full_name}/issues/{number}/labels", "--input", "-"],
+        input=payload,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ラベル付与失敗 ({label_name}): {proc.stderr.strip()}")
+
+
+def post_comment_in_registered_repo(repo_id, number, body, unblock=False, kind=None, is_merged=False, root=None, runner=None):
+    item_num = validate_item_number(number)
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("コメント本文は空でない文字列を指定する")
+    if kind is not None and kind not in ("pr", "issue"):
+        raise ValueError("kind は pr または issue を指定する")
+    target = resolve_registered_repo(repo_id, root=root)
+    exec_fn = runner or subprocess.run
+    proc = exec_fn(
+        [
+            "gh", "api", "-X", "POST",
+            f"repos/{target['repo']}/issues/{item_num}/comments",
+            "-f", f"body={body.strip()}",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=25,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"コメント投稿失敗: {proc.stderr.strip()}")
+    handed_label = None
+    if unblock:
+        remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
+        remove_label_if_present(target["repo"], item_num, "owner-confirmed", exec_fn)
+        remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
+        if kind == "pr" and not is_merged:
+            add_label(target["repo"], item_num, "agent-pr-open", exec_fn)
+            handed_label = "agent-pr-open"
+        elif kind == "issue":
+            add_label(target["repo"], item_num, "agent-ready", exec_fn)
+            handed_label = "agent-ready"
+    return {"repo": target["repo"], "number": item_num, "unblocked": bool(unblock), "handed_label": handed_label}
+
+
+def update_label_in_registered_repo(repo_id, number, action, root=None, runner=None):
+    item_num = validate_item_number(number)
+    if action not in VALID_LABEL_ACTIONS:
+        raise ValueError(f"未対応の action です: {action}")
+    target = resolve_registered_repo(repo_id, root=root)
+    exec_fn = runner or subprocess.run
+    if action == "unblock":
+        remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
+    elif action == "ready":
+        remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
+        add_label(target["repo"], item_num, "agent-ready", exec_fn)
+    elif action == "block":
+        add_label(target["repo"], item_num, "agent-blocked", exec_fn)
+    elif action == "confirm":
+        remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
+        remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
+        add_label(target["repo"], item_num, "owner-confirmed", exec_fn)
+    elif action == "reopen":
+        remove_label_if_present(target["repo"], item_num, "owner-confirmed", exec_fn)
+        remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
+        remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
+        add_label(target["repo"], item_num, "agent-ready", exec_fn)
+    return {"repo": target["repo"], "number": item_num, "action": action}
+
+
+def handle_message(msg, fetcher=None, issue_runner=None, root=None):
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    if method == "notifications/initialized":
+        return None
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
+                "serverInfo": SERVER_INFO,
+                "capabilities": {"tools": {}, "resources": {}},
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": list_tools()}}
+
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": list_resources()}}
+
+    if method == "resources/read":
+        uri = params.get("uri")
+        if uri != APP_URI:
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": f"Unknown resource: {uri}"}}
+        html = render_factory_html.render_html(None, mode="mcp-app")
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "contents": [
+                    {
+                        "uri": APP_URI,
+                        "mimeType": "text/html;profile=mcp-app",
+                        "text": html,
+                        "_meta": {"ui": {"prefersBorder": False}},
+                    }
+                ]
+            },
+        }
+
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        try:
+            if name in ("open_factory", "refresh_factory"):
+                mise = fetch_mise(
+                    repo_id=arguments.get("repo_id"),
+                    fetcher=fetcher,
+                    root=root,
+                    refresh_usage_flag=(name == "refresh_factory"),
+                    usage_runner=issue_runner,
+                )
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": summarize_mise(mise)}],
+                        "structuredContent": mise,
+                    },
+                }
+            if name == "refresh_usage":
+                usage = model_usage.collect_model_usage(Path(root).resolve() if root else ROOT, refresh=True)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": "Antigravity usage refreshed"}],
+                        "structuredContent": {"model_usage": usage},
+                    },
+                }
+            if name == "create_project":
+                created_proj = create_project_from_name(
+                    arguments.get("name"),
+                    stack=arguments.get("stack") or "node-pnpm",
+                    root=root,
+                    runner=issue_runner,
+                )
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Created & onboarded {created_proj['repo']}"}],
+                        "structuredContent": {**created_proj, "mise": mise},
+                    },
+                }
+            if name == "run_lifecycle_gc":
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                gc_result = lifecycle_gc.run_gc(
+                    mise=mise,
+                    dry_run=not bool(arguments.get("apply", False)),
+                    allow_delete=bool(arguments.get("allow_delete", False)),
+                )
+                mise["lifecycle"] = gc_result
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Lifecycle GC: archived={len(gc_result['archived'])}, deleted={len(gc_result['deleted'])}"}],
+                        "structuredContent": {"lifecycle": gc_result, "mise": mise},
+                    },
+                }
+            if name == "create_ready_issue":
+                created = create_issue_in_registered_repo(
+                    arguments.get("repo_id"),
+                    arguments.get("title"),
+                    arguments.get("body", ""),
+                    priority=arguments.get("priority", "p2"),
+                    root=root,
+                    runner=issue_runner,
+                )
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Created {created['url']}"}],
+                        "structuredContent": {**created, "mise": mise},
+                    },
+                }
+            if name == "set_item_priority":
+                updated = set_priority_in_registered_repo(
+                    arguments.get("repo_id"),
+                    arguments.get("number"),
+                    arguments.get("priority"),
+                    root=root,
+                    runner=issue_runner,
+                )
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Set {updated['repo']}#{updated['number']} to {updated['priority'].upper()}"}],
+                        "structuredContent": {**updated, "mise": mise},
+                    },
+                }
+            if name == "post_comment":
+                posted = post_comment_in_registered_repo(
+                    arguments.get("repo_id"),
+                    arguments.get("number"),
+                    arguments.get("body"),
+                    unblock=bool(arguments.get("unblock", False)),
+                    kind=arguments.get("kind"),
+                    is_merged=bool(arguments.get("is_merged", False)),
+                    root=root,
+                    runner=issue_runner,
+                )
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Commented on {posted['repo']}#{posted['number']}"}],
+                        "structuredContent": {**posted, "mise": mise},
+                    },
+                }
+            if name == "update_item_label":
+                updated = update_label_in_registered_repo(
+                    arguments.get("repo_id"),
+                    arguments.get("number"),
+                    arguments.get("action"),
+                    root=root,
+                    runner=issue_runner,
+                )
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Updated {updated['repo']}#{updated['number']} ({updated['action']})"}],
+                        "structuredContent": {**updated, "mise": mise},
+                    },
+                }
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}
+        except Exception as err:  # noqa: BLE001
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": str(err)}],
+                },
+            }
+
+    if msg_id is not None:
+        return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    return None
+
+
+def main():
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        resp = handle_message(msg)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

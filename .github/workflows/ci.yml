@@ -1,0 +1,25 @@
+name: Thin CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run scripts unit tests
+        run: python3 -B -m unittest discover -s skills/software-factory/scripts -p "test_*.py" -v
+      - name: Run MCP server unit tests
+        run: python3 -B -m unittest discover -s mcp -p "test_*.py" -v
+      - name: Run formal lifecycle verification
+        run: python3 -B -m unittest discover -s skills/software-factory/formal -p "test_*.py" -v

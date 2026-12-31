@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "max_items_per_cycle": {
+    "hourly": 4,
+    "every_10m": 2
+  },
+  "auto_propose_policy": {
+    "min_impact_score": 65,
+    "min_net_score": 40,
+    "max_open_human_proposals": 3,
+    "max_open_auto_proposals": 10
+  },
+  "standard_labels": [
+    {
+      "name": "agent-ready",
+      "color": "0e8a16",
+      "description": "AIクラウド自動実行が着手してよいチケット"
+    },
+    {
+      "name": "agent-in-progress",
+      "color": "fbca04",
+      "description": "AIクラウド自動実行が作業中"
+    },
+    {
+      "name": "agent-pr-open",
+      "color": "1d76db",
+      "description": "AIクラウド自動実行がPR作成済み・CI監視対象"
+    },
+    {
+      "name": "agent-blocked",
+      "color": "d93f0b",
+      "description": "AIクラウド自動実行が2回失敗または判断待ちで停止"
+    },
+    {
+      "name": "agent-proposal",
+      "color": "5319e7",
+      "description": "AI自動起票した高効果な改善提案"
+    },
+    {
+      "name": "agent-done",
+      "color": "0e8a16",
+      "description": "AIが自律的に作業を完了して停止した状態"
+    },
+    {
+      "name": "owner-confirmed",
+      "color": "1d76db",
+      "description": "オーナーが確認済みにした完了カード"
+    },
+    {
+      "name": "priority:p0",
+      "color": "b60205",
+      "description": "最優先・緊急ブロッカー"
+    },
+    {
+      "name": "priority:p1",
+      "color": "d93f0b",
+      "description": "高優先・効果大の改善"
+    },
+    {
+      "name": "priority:p2",
+      "color": "fbca04",
+      "description": "通常優先（既定）"
+    },
+    {
+      "name": "priority:p3",
+      "color": "c2e0c6",
+      "description": "低優先・後回し可"
+    }
+  ],
+  "repos": [
+    {
+      "id": "demo-app",
+      "name": "Demo App",
+      "repo": "example/demo-app",
+      "cadence": "hourly",
+      "schedule": "CRON_TZ=Asia/Tokyo 0 * * * *",
+      "integration_branch": "develop",
+      "production_branch": "main",
+      "runbook": "docs/factory/project-goals.md",
+      "max_attempts": 2,
+      "automerge_dependabot": {
+        "enabled": true,
+        "base_branch": "develop",
+        "allow_patch": true,
+        "allow_minor_from_major": 1
+      },
+      "feature_map_dir": "docs/feature-map",
+      "nits_review": {
+        "enabled": true,
+        "gate_precision": 0.9,
+        "base_ref": "origin/develop"
+      },
+      "thin_ci_checks": [
+        "Lint / Typecheck",
+        "gitleaks (secret scan)",
+        "semgrep (SAST)",
+        "License Check (production dependencies)"
+      ],
+      "verify_commands": [
+        "pnpm lint",
+        "pnpm typecheck",
+        "pnpm test"
+      ],
+      "ui_verify_commands": [],
+      "e2e_proof_commands": [],
+      "bombadil_commands": [],
+      "mutation_commands": [],
+      "decision_guides_template": "templates/factory-decision-guides/",
+      "proof_globs": [
+        "test-results/**/*.webm",
+        "playwright-report/**/*.webm"
+      ]
+    }
+  ]
+}

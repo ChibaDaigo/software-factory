@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Generic multi-repo cloud verification runner producing structured JSON proof and video evidence paths."""
+import argparse
+import glob
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+
+def resolve_root(override=None):
+    if override:
+        return Path(override).resolve()
+    env_root = (os.environ.get("SOFTWARE_FACTORY_ROOT") or os.environ.get("AGENT_UTILS_ROOT"))
+    if env_root:
+        return Path(env_root).resolve()
+    return Path(__file__).resolve().parents[3]
+
+
+def load_repo_config(root, repo_id, registry_path=None):
+    path = Path(registry_path) if registry_path else root / "templates" / "factory-registry.json"
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    for entry in registry.get("repos", []):
+        if entry.get("id") == repo_id:
+            return entry
+    raise SystemExit(f"factory-registry.json に repo_id が見つからない: {repo_id}")
+
+
+def tail_lines(text, max_lines=20, max_chars=2000):
+    lines = (text or "").splitlines()
+    clipped = "\n".join(lines[-max_lines:])
+    if len(clipped) > max_chars:
+        clipped = clipped[-max_chars:]
+    return clipped
+
+
+def find_proof_files(workdir, patterns):
+    found = []
+    base = Path(workdir).resolve()
+    for pattern in patterns or []:
+        for match in sorted(glob.glob(str(base / pattern), recursive=True)):
+            try:
+                rel = Path(match).resolve().relative_to(base).as_posix()
+            except ValueError:
+                continue
+            if rel not in found:
+                found.append(rel)
+    return found
+
+
+NITS_PINNED_SPEC = "git+https://github.com/jkomyno/nits.git@67c94b9f76054375f37b2df8e624a2f4d48ec0cc"
+
+
+def resolve_nits_argv(which_fn=None):
+    lookup = which_fn or shutil.which
+    if lookup("nits"):
+        return ["nits"]
+    if lookup("uvx"):
+        return ["uvx", "--from", NITS_PINNED_SPEC, "nits"]
+    return None
+
+
+def ref_exists(workdir, ref, runner=None):
+    exec_fn = runner or subprocess.run
+    proc = exec_fn(
+        ["git", "-C", str(workdir), "rev-parse", "--verify", "--quiet", ref],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+    return proc.returncode == 0
+
+
+def run_nits_diff(workdir, base_ref=None, gate_precision=0.9, timeout_seconds=120, which_fn=None, runner=None):
+    base_cmd = resolve_nits_argv(which_fn=which_fn)
+    if base_cmd is None:
+        return {
+            "status": "skipped",
+            "passed": True,
+            "reason": "nits と uvx のどちらも PATH に無いためスキップ",
+            "total": 0,
+            "reports": [],
+        }
+
+    exec_fn = runner or subprocess.run
+    effective_base = base_ref if (base_ref and ref_exists(workdir, base_ref, runner=exec_fn)) else "HEAD"
+    argv = [
+        *base_cmd,
+        "diff",
+        "--cwd", str(Path(workdir).resolve()),
+        "--base", effective_base,
+        "--gate", str(gate_precision),
+        "--json",
+    ]
+    step_start = time.monotonic()
+    try:
+        proc = exec_fn(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout_seconds,
+        )
+        rc = proc.returncode
+        out = proc.stdout or ""
+        err = tail_lines(proc.stderr)
+    except subprocess.TimeoutExpired:
+        return {
+            "status": "failed",
+            "passed": False,
+            "exit_code": 124,
+            "base_ref": effective_base,
+            "gate_precision": gate_precision,
+            "duration_ms": int((time.monotonic() - step_start) * 1000),
+            "stderr_tail": f"Timed out after {timeout_seconds}s",
+            "total": 0,
+            "reports": [],
+        }
+
+    duration_ms = int((time.monotonic() - step_start) * 1000)
+    parsed = {}
+    try:
+        parsed = json.loads(out) if out.strip() else {}
+    except json.JSONDecodeError:
+        parsed = {}
+
+    passed = rc == 0
+    return {
+        "status": "passed" if passed else "failed",
+        "passed": passed,
+        "exit_code": rc,
+        "base_ref": effective_base,
+        "gate_precision": gate_precision,
+        "duration_ms": duration_ms,
+        "total": int(parsed.get("total", 0)) if isinstance(parsed, dict) else 0,
+        "reports": parsed.get("reports", []) if isinstance(parsed, dict) else [],
+        "stderr_tail": err,
+    }
+
+
+def run_verification(workdir, commands, proof_globs=None, timeout_seconds=600, fail_fast=True):
+    started = time.monotonic()
+    results = []
+    all_passed = True
+
+    for command in commands:
+        step_start = time.monotonic()
+        try:
+            proc = subprocess.run(
+                ["bash", "-lc", command],
+                cwd=str(workdir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout_seconds,
+            )
+            rc = proc.returncode
+            out = tail_lines(proc.stdout)
+            err = tail_lines(proc.stderr)
+        except subprocess.TimeoutExpired:
+            rc = 124
+            out = ""
+            err = f"Timed out after {timeout_seconds}s"
+        duration_ms = int((time.monotonic() - step_start) * 1000)
+        passed = rc == 0
+        results.append({
+            "command": command,
+            "passed": passed,
+            "exit_code": rc,
+            "duration_ms": duration_ms,
+            "stdout_tail": out,
+            "stderr_tail": err,
+        })
+        if not passed:
+            all_passed = False
+            if fail_fast:
+                break
+
+    proof_files = find_proof_files(workdir, proof_globs)
+    return {
+        "workdir": str(Path(workdir).resolve()),
+        "passed": all_passed,
+        "total_duration_ms": int((time.monotonic() - started) * 1000),
+        "steps_executed": len(results),
+        "steps_planned": len(commands),
+        "steps": results,
+        "proof_artifacts": proof_files,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run registered verification commands for a Factory repo.")
+    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--registry", help="Custom factory-registry.json path")
+    parser.add_argument("--repo-id", help="Registered repo id from factory-registry.json")
+    parser.add_argument("--workdir", required=True, help="Target repository working directory")
+    parser.add_argument("--include-ui", action="store_true", help="Also run ui_verify_commands")
+    parser.add_argument("--include-e2e-proof", action="store_true", help="Also run e2e_proof_commands with video proof recording")
+    parser.add_argument("--include-bombadil", action="store_true", help="Also run bombadil_commands property-based browser exploration")
+    parser.add_argument("--include-mutation", action="store_true", help="Also run scoped mutation_commands (e.g. stryker-js on auth/billing)")
+    parser.add_argument("--skip-nits", action="store_true", help="Skip local AST diff hygiene review via jkomyno/nits")
+    parser.add_argument("--nits-base", help="Override git base ref for nits diff")
+    parser.add_argument("--continue-on-error", action="store_true", help="Run all commands even after a failure")
+    parser.add_argument("--timeout", type=int, default=600, help="Per-command timeout seconds")
+    parser.add_argument("--output", help="Write JSON verification report to path")
+    args = parser.parse_args(argv)
+
+    if not args.repo_id:
+        raise SystemExit("--repo-id を指定する")
+    cfg = load_repo_config(resolve_root(args.root), args.repo_id, args.registry)
+    commands = list(cfg.get("verify_commands", []))
+    if args.include_ui:
+        commands.extend(cfg.get("ui_verify_commands", []))
+    if args.include_e2e_proof:
+        commands.extend(cfg.get("e2e_proof_commands", []))
+    if args.include_bombadil:
+        commands.extend(cfg.get("bombadil_commands", []))
+    if args.include_mutation:
+        commands.extend(cfg.get("mutation_commands", []))
+
+    report = run_verification(
+        args.workdir,
+        commands,
+        proof_globs=cfg.get("proof_globs", []),
+        timeout_seconds=args.timeout,
+        fail_fast=not args.continue_on_error,
+    )
+    nits_cfg = cfg.get("nits_review") or {}
+    if not args.skip_nits and nits_cfg.get("enabled"):
+        nits_result = run_nits_diff(
+            args.workdir,
+            base_ref=args.nits_base or nits_cfg.get("base_ref"),
+            gate_precision=float(nits_cfg.get("gate_precision", 0.9)),
+        )
+        report["nits_review"] = nits_result
+        if not nits_result.get("passed", True):
+            report["passed"] = False
+    report["repo_id"] = cfg["id"]
+    report["repo"] = cfg["repo"]
+    serialized = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(serialized + "\n", encoding="utf-8")
+    print(serialized)
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
