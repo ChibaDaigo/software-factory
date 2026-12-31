@@ -162,6 +162,30 @@ class PostWorkReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             post_work_report.merge_and_report_develop("demo-app", 242, "abc123", "res", "ver", runner=prod_runner)
 
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "templates").mkdir(parents=True)
+            (tmp_root / "templates" / "factory-registry.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "repos": [{
+                        "id": "main-only",
+                        "name": "Main Only",
+                        "repo": "example/demo-app",
+                        "integration_branch": "main",
+                        "production_branch": "main",
+                        "thin_ci_checks": ["Lint / Typecheck"],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                post_work_report.merge_and_report_develop(
+                    "main-only", 242, "abc123", "res", "ver", root=tmp_root, runner=prod_runner
+                )
+
         # Fork PR must be rejected
         _, fork_runner = make_runner(head_repo="attacker/demo-app")
         with self.assertRaises(ValueError):

@@ -53,9 +53,10 @@ disable-model-invocation: false
 4. サイクル末尾に `python3 -B <software-factory>/skills/software-factory/scripts/lifecycle_gc.py --mise <mise.json> --apply --allow-delete` を実行し、稼働エージェント不在のまま 15 分超放置された `agent-in-progress` カードを自動で `agent-ready` へ戻して次サイクルで再取得させる（判断待ちには落とさず別方針または Sub-Issue 分割で継続）。あわせてマージ・完了済みの待機エージェント（6 時間超または統合一致）をアーカイブし、7 日超のアーカイブ済み会話を削除する（稼働中・現在会話・ピン留め・スター付きは保護）
 5. 完了報告や「Factory を見せて」の依頼時は `render_factory_html.py` で最新 HTML を生成し、`<agent-embed src="file:///..."></agent-embed>` でスマホ・PC の Antigravity 会話内へ表示する
 
-## 新規プロダクトの編入（1 コマンド）
+## 新規・既存プロダクトの接続（UI 1 クリック / CLI 1 コマンド）
 
-既存リポジトリ・新規 GitHub リポジトリのいずれも、`onboard_repo.py` の 1 コマンドで Factory へ編入できる。
+既存の GitHub リポジトリ・新規 GitHub リポジトリのいずれも、Factory 画面ヘッダーの `+ リポ追加`（`既存を接続` / `新規作成`）または `onboard_repo.py` から編入できる。
+既存リポジトリ接続（`connect_repo`）では、リモート上の存在確認とブランチ自動判定（`develop` があれば統合ブランチに採用、無ければ既定ブランチを採用して本番自動マージを禁止）および標準ラベル初期化のみを行い、既存コードやブランチは変更しない。
 
 ```bash
 # 新規リポジトリ作成 + develop ブランチ + 4 ラベル + レジストリ登録 + 雛形コピーまで一括

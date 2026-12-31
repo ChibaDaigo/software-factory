@@ -370,7 +370,7 @@ def merge_and_report_develop(
     head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or ""
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or repo_full
 
-    if base_ref == prod_branch and prod_branch != integ_branch:
+    if base_ref == prod_branch:
         raise ValueError(f"本番ブランチ（{prod_branch}）への自動マージは禁止です")
     if base_ref != integ_branch:
         raise ValueError(f"統合ブランチ（{integ_branch}）以外の base ({base_ref}) は自動マージ対象外です")
@@ -476,7 +476,7 @@ def main(argv=None):
         help="Optional visual artifact 'label|url_or_path' (image/video/HTML; repeatable up to 3)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Format and print without posting to GitHub")
-    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--root", help="agent-utils root override")
     args = parser.parse_args(argv)
 
     if args.verify_handoff:

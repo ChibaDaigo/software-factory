@@ -572,23 +572,44 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
     </header>
 
     <!-- Header Expandable Quick Panels (zero main-section clutter) -->
-    <section id="panel-project" class="quick-panel hidden" aria-label="新規プロジェクト追加">
-      <div class="row">
-        <div class="row-left" style="flex:1 1 280px;">
+    <section id="panel-project" class="quick-panel hidden" aria-label="リポジトリ接続・新規作成">
+      <div class="row" style="margin-bottom:8px;">
+        <div class="row-left">
           <span class="section-title" id="proj-panel-title"></span>
-          <input class="input" id="new-project-name" placeholder="プロジェクト名（例: orbit-app）" style="flex:1 1 180px; max-width:260px;" />
-          <select class="select" id="new-project-stack" aria-label="技術スタック">
-            <option value="node-pnpm" selected>Node / pnpm</option>
-            <option value="rust">Rust</option>
-            <option value="python">Python</option>
-            <option value="custom">Custom</option>
-          </select>
-          <button class="btn primary" id="btn-create-project" type="button">1クリック追加</button>
+          <div class="seg-tabs" role="tablist" aria-label="リポジトリ追加モード">
+            <button class="tab-btn active" id="tab-proj-connect" type="button" role="tab" aria-selected="true">既存を接続</button>
+            <button class="tab-btn" id="tab-proj-create" type="button" role="tab" aria-selected="false">新規作成</button>
+          </div>
         </div>
         <div class="row-left">
           <span class="muted" id="project-status"></span>
           <button class="btn icon-only" id="btn-close-project" type="button" aria-label="閉じる">✕</button>
         </div>
+      </div>
+      <div id="pane-proj-connect" class="row-left">
+        <select class="select" id="connect-repo-select" aria-label="GitHub 既存リポジトリ候補" style="max-width:240px;">
+          <option value="">GitHub から選択（任意）</option>
+        </select>
+        <button class="btn" id="btn-load-repos" type="button" title="GitHub リポジトリ一覧を取得">一覧読込</button>
+        <input class="input" id="connect-repo-input" placeholder="owner/repo または GitHub URL" style="flex:1 1 200px; max-width:280px;" />
+        <select class="select" id="connect-repo-stack" aria-label="技術スタック">
+          <option value="node-pnpm" selected>Node / pnpm</option>
+          <option value="rust">Rust</option>
+          <option value="python">Python</option>
+          <option value="custom">Custom</option>
+        </select>
+        <input class="input" id="connect-repo-branch" placeholder="統合ブランチ（空欄=自動）" style="width:165px;" />
+        <button class="btn primary" id="btn-connect-repo" type="button">接続する</button>
+      </div>
+      <div id="pane-proj-create" class="row-left hidden">
+        <input class="input" id="new-project-name" placeholder="新規プロジェクト名（例: orbit-app）" style="flex:1 1 200px; max-width:260px;" />
+        <select class="select" id="new-project-stack" aria-label="技術スタック">
+          <option value="node-pnpm" selected>Node / pnpm</option>
+          <option value="rust">Rust</option>
+          <option value="python">Python</option>
+          <option value="custom">Custom</option>
+        </select>
+        <button class="btn primary" id="btn-create-project" type="button">1クリック作成</button>
       </div>
     </section>
 
@@ -1031,13 +1052,13 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       const pBtn = document.getElementById("btn-toggle-project");
       if (pBtn && !pBtn.hasChildNodes()) {{
         pBtn.appendChild(iconSvg("plus", 14));
-        pBtn.appendChild(el("span", "", "新規"));
+        pBtn.appendChild(el("span", "", "リポ追加"));
       }}
 
       const pt = document.getElementById("proj-panel-title");
       if (pt && !pt.hasChildNodes()) {{
         pt.appendChild(iconSvg("repo", 15));
-        pt.appendChild(el("span", "", "新規プロジェクト"));
+        pt.appendChild(el("span", "", "リポジトリ接続・追加"));
       }}
 
       const rf = document.getElementById("btn-refresh");
@@ -2063,7 +2084,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       document.getElementById("view-mobile").classList.toggle("hidden", activeTab !== "mobile");
       document.getElementById("view-map").classList.toggle("hidden", activeTab !== "map");
       document.getElementById("view-kanban").classList.toggle("hidden", activeTab !== "kanban");
-      document.querySelectorAll(".tab-btn").forEach((b) => {{
+      document.querySelectorAll(".tab-btn[data-tab]").forEach((b) => {{
         b.classList.toggle("active", b.dataset.tab === activeTab);
       }});
     }};
@@ -2110,7 +2131,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
     }};
 
     // Event Wiring
-    document.querySelectorAll(".tab-btn").forEach((b) => {{
+    document.querySelectorAll(".tab-btn[data-tab]").forEach((b) => {{
       b.addEventListener("click", () => {{ playSound("click"); activeTab = b.dataset.tab; renderTabs(); }});
     }});
 
@@ -2141,13 +2162,137 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
     document.getElementById("hdr-gc-chip").addEventListener("click", () => {{
       playSound("click"); toggleQuickPanel("panel-gc");
     }});
+    let projPanelMode = "connect";
+    let availReposLoaded = false;
+
+    const setProjPanelMode = (mode) => {{
+      projPanelMode = mode === "create" ? "create" : "connect";
+      const isConnect = projPanelMode === "connect";
+      const tc = document.getElementById("tab-proj-connect");
+      const tn = document.getElementById("tab-proj-create");
+      const pc = document.getElementById("pane-proj-connect");
+      const pn = document.getElementById("pane-proj-create");
+      if (tc) {{ tc.classList.toggle("active", isConnect); tc.setAttribute("aria-selected", String(isConnect)); }}
+      if (tn) {{ tn.classList.toggle("active", !isConnect); tn.setAttribute("aria-selected", String(!isConnect)); }}
+      if (pc) pc.classList.toggle("hidden", !isConnect);
+      if (pn) pn.classList.toggle("hidden", isConnect);
+      const st = document.getElementById("project-status");
+      if (st) st.textContent = "";
+    }};
+
+    const loadAvailableRepos = async () => {{
+      const sel = document.getElementById("connect-repo-select");
+      const statusEl = document.getElementById("project-status");
+      const btn = document.getElementById("btn-load-repos");
+      if (!sel) return;
+      if (!IS_MCP_APP) {{
+        copyPromptForChat("gh repo list で未登録の既存 GitHub リポジトリを確認して Factory へ接続したい", statusEl, btn);
+        return;
+      }}
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = "GitHub リポジトリ取得中...";
+      try {{
+        const res = await rpcRequest("tools/call", {{ name: "list_available_repos", arguments: {{}} }});
+        if (res && res.isError) {{
+          if (statusEl) statusEl.textContent = extractErrorText(res, "一覧取得失敗");
+          return;
+        }}
+        const repos = (res && res.structuredContent && res.structuredContent.repos) || [];
+        sel.innerHTML = "";
+        const first = document.createElement("option");
+        first.value = "";
+        first.textContent = repos.length > 0 ? ("未登録リポジトリ (" + repos.length + "件)") : "未登録リポジトリなし";
+        sel.appendChild(first);
+        repos.forEach((r) => {{
+          const opt = document.createElement("option");
+          opt.value = r.full_name;
+          opt.textContent = r.full_name + (r.private ? " [private]" : "");
+          sel.appendChild(opt);
+        }});
+        availReposLoaded = true;
+        if (statusEl) statusEl.textContent = repos.length + " 件取得";
+      }} catch (_) {{
+        if (statusEl) statusEl.textContent = "一覧取得失敗";
+      }} finally {{
+        if (btn) btn.disabled = false;
+      }}
+    }};
+
+    document.getElementById("tab-proj-connect").addEventListener("click", () => {{
+      playSound("click"); setProjPanelMode("connect");
+      const inp = document.getElementById("connect-repo-input");
+      if (inp) inp.focus();
+    }});
+    document.getElementById("tab-proj-create").addEventListener("click", () => {{
+      playSound("click"); setProjPanelMode("create");
+      const inp = document.getElementById("new-project-name");
+      if (inp) inp.focus();
+    }});
+    document.getElementById("btn-load-repos").addEventListener("click", () => {{
+      playSound("click"); loadAvailableRepos();
+    }});
+    document.getElementById("connect-repo-select").addEventListener("change", (ev) => {{
+      const val = ev.target.value;
+      const inp = document.getElementById("connect-repo-input");
+      if (val && inp) inp.value = val;
+    }});
+
     document.getElementById("btn-toggle-project").addEventListener("click", () => {{
       playSound("click"); toggleQuickPanel("panel-project");
-      const inp = document.getElementById("new-project-name");
-      if (inp && !document.getElementById("panel-project").classList.contains("hidden")) inp.focus();
+      const panel = document.getElementById("panel-project");
+      if (panel && !panel.classList.contains("hidden")) {{
+        if (projPanelMode === "connect") {{
+          if (IS_MCP_APP && !availReposLoaded) loadAvailableRepos();
+          const inp = document.getElementById("connect-repo-input");
+          if (inp) inp.focus();
+        }} else {{
+          const inp = document.getElementById("new-project-name");
+          if (inp) inp.focus();
+        }}
+      }}
     }});
     document.getElementById("btn-close-project").addEventListener("click", () => {{
       document.getElementById("panel-project").classList.add("hidden");
+    }});
+
+    // Connect Existing GitHub Repository
+    document.getElementById("btn-connect-repo").addEventListener("click", async () => {{
+      const repoInput = document.getElementById("connect-repo-input");
+      const stackSel = document.getElementById("connect-repo-stack");
+      const branchInput = document.getElementById("connect-repo-branch");
+      const statusEl = document.getElementById("project-status");
+      const btn = document.getElementById("btn-connect-repo");
+      const rawRepo = (repoInput.value || "").trim();
+      if (!rawRepo) {{ statusEl.textContent = "owner/repo または URL を入力してください"; return; }}
+      const stack = stackSel ? stackSel.value : "node-pnpm";
+      const integrationBranch = branchInput ? branchInput.value.trim() : "";
+
+      if (IS_MCP_APP) {{
+        btn.disabled = true;
+        statusEl.textContent = "既存リポジトリ確認・接続中...";
+        try {{
+          const args = {{ repo: rawRepo, stack }};
+          if (integrationBranch) args.integration_branch = integrationBranch;
+          const res = await rpcRequest("tools/call", {{ name: "connect_repo", arguments: args }});
+          if (res && res.isError) {{ statusEl.textContent = extractErrorText(res, "接続失敗"); return; }}
+          if (res && res.structuredContent && res.structuredContent.mise) {{
+            state = res.structuredContent.mise;
+            repoInput.value = "";
+            if (branchInput) branchInput.value = "";
+            availReposLoaded = false;
+            playSound("success");
+            celebrateBurst(btn);
+            const msg = "接続完了 " + (res.structuredContent.repo || rawRepo) + " (" + (res.structuredContent.integration_branch || "") + ")";
+            showToast(msg, "success");
+            statusEl.textContent = msg;
+            renderAll();
+          }}
+        }} catch (_) {{ statusEl.textContent = "接続失敗"; }}
+        finally {{ btn.disabled = false; }}
+      }} else {{
+        const prompt = "既存リポジトリ " + rawRepo + " (stack=" + stack + (integrationBranch ? ", branch=" + integrationBranch : "") + ") を onboard_repo.py で標準ラベル初期化・Factory登録して";
+        copyPromptForChat(prompt, statusEl, btn);
+      }}
     }});
 
     const mergedSel = document.getElementById("merged-limit-select");
@@ -2344,7 +2489,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Render Software Factory HTML dashboard from mise.json.")
     parser.add_argument("--input", help="Path to mise.json (omit with --live to fetch via gh CLI)")
     parser.add_argument("--live", action="store_true", help="Fetch live multi-repo mise.json via build_mise.py")
-    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--root", help="agent-utils root override")
     parser.add_argument("--mode", choices=["generative-ui", "mcp-app"], default="generative-ui")
     parser.add_argument("--default-tab", choices=["auto", "mobile", "map", "kanban"], default="auto")
     parser.add_argument("--output", help="Output HTML path (defaults to stdout)")

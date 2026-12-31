@@ -7,7 +7,7 @@ Zero-server, zero-secret multi-repository autonomous development loop and visual
 - 4-Lane Autonomous Completion Model: `Queued (作業待ち)` → `Building (作業中)` → `Done (完了)` → `Confirmed (確認済み)`. Agents complete verification, squash-merge eligible `develop` PRs, post a concise work report (with visual proof when UI changes), and stop autonomously without blocking on human confirmation.
 - Zero Self-Hosted Servers & Zero Extra Secrets: Uses Python standard library + `gh` CLI authentication. All state lives on GitHub Issues, PRs, labels, and comments.
 - Desktop MCP App + Mobile / Cloud Inline UI:
-  - Desktop Antigravity: Local `stdio` MCP App (`mcp/factory_server.py`) with live refresh, 8-tone label color-coded cards, Light/Dark themes, 1-click project onboarding, priority control, and 1-click confirmation / revision dispatch.
+  - Desktop Antigravity: Local `stdio` MCP App (`mcp/factory_server.py`) with live refresh, 8-tone label color-coded cards, Light/Dark themes, 1-click existing repository connect & new project creation, priority control, and 1-click confirmation / revision dispatch.
   - Mobile / Cloud Remote Agents: Responsive standalone HTML (`render_factory_html.py --mode generative-ui`) rendered inline in chat.
 - Security & Quality Gates:
   - Official CVE / GHSA check (`check_cve.py` querying OSV.dev + GitHub Advisory Database) before dependency updates.

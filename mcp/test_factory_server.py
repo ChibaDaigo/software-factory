@@ -70,7 +70,19 @@ class FactoryServerTests(unittest.TestCase):
         tool_names = {t["name"] for t in tools}
         self.assertEqual(
             tool_names,
-            {"open_factory", "refresh_factory", "refresh_usage", "create_project", "run_lifecycle_gc", "create_ready_issue", "set_item_priority", "post_comment", "update_item_label"},
+            {
+                "open_factory",
+                "refresh_factory",
+                "refresh_usage",
+                "create_project",
+                "connect_repo",
+                "list_available_repos",
+                "run_lifecycle_gc",
+                "create_ready_issue",
+                "set_item_priority",
+                "post_comment",
+                "update_item_label",
+            },
         )
 
         open_tool = next(t for t in tools if t["name"] == "open_factory")
@@ -300,6 +312,106 @@ class FactoryServerTests(unittest.TestCase):
                 root=tmp_root,
             )
             self.assertTrue(dup["result"]["isError"])
+
+    def test_list_available_repos_and_connect_existing_repo(self):
+        import json
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "templates").mkdir(parents=True)
+            shutil.copyfile(
+                factory_server.ROOT / "templates" / "factory-registry.json",
+                tmp_root / "templates" / "factory-registry.json",
+            )
+            calls = []
+
+            def fake_runner(argv, **kwargs):
+                calls.append((argv, kwargs.get("input")))
+                joined = " ".join(argv)
+                if "user/repos?" in joined:
+                    return subprocess.CompletedProcess(
+                        argv,
+                        0,
+                        stdout=json.dumps([
+                            {"full_name": "example/demo-app", "name": "demo-app", "default_branch": "main", "private": True, "archived": False},
+                            {"full_name": "example/existing-tool", "name": "existing-tool", "default_branch": "main", "private": False, "archived": False},
+                            {"full_name": "example/old-archived", "name": "old-archived", "default_branch": "main", "private": True, "archived": True},
+                        ]),
+                        stderr="",
+                    )
+                if "repos/example/existing-tool/branches/develop" in joined:
+                    return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 404")
+                if "repos/example/existing-tool" in joined and "label" not in joined:
+                    return subprocess.CompletedProcess(
+                        argv,
+                        0,
+                        stdout=json.dumps({"full_name": "example/existing-tool", "name": "existing-tool", "default_branch": "main", "private": False}),
+                        stderr="",
+                    )
+                if "repos/example/missing-repo" in joined:
+                    return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 404: Not Found")
+                return subprocess.CompletedProcess(argv, 0, stdout="{}\n", stderr="")
+
+            listed = factory_server.handle_message(
+                {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "list_available_repos", "arguments": {}}},
+                fetcher=fake_fetcher,
+                issue_runner=fake_runner,
+                root=tmp_root,
+            )
+            self.assertFalse(listed["result"].get("isError", False))
+            avail = listed["result"]["structuredContent"]["repos"]
+            self.assertEqual([r["full_name"] for r in avail], ["example/existing-tool"])
+
+            connected = factory_server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "connect_repo",
+                        "arguments": {"repo": "https://github.com/example/existing-tool", "stack": "python"},
+                    },
+                },
+                fetcher=fake_fetcher,
+                issue_runner=fake_runner,
+                root=tmp_root,
+            )
+            self.assertFalse(connected["result"].get("isError", False))
+            sc = connected["result"]["structuredContent"]
+            self.assertEqual(sc["id"], "existing-tool")
+            self.assertEqual(sc["repo"], "example/existing-tool")
+            self.assertEqual(sc["integration_branch"], "main")
+            self.assertEqual(sc["production_branch"], "main")
+            self.assertFalse(any("-X POST user/repos" in " ".join(a) for a, _ in calls))
+            self.assertTrue(any("gh label create" in " ".join(a) and "example/existing-tool" in " ".join(a) for a, _ in calls))
+
+            dup = factory_server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "tools/call",
+                    "params": {"name": "connect_repo", "arguments": {"repo": "EXAMPLE/existing-tool"}},
+                },
+                fetcher=fake_fetcher,
+                issue_runner=fake_runner,
+                root=tmp_root,
+            )
+            self.assertTrue(dup["result"]["isError"])
+
+            missing = factory_server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 23,
+                    "method": "tools/call",
+                    "params": {"name": "connect_repo", "arguments": {"repo": "example/missing-repo"}},
+                },
+                fetcher=fake_fetcher,
+                issue_runner=fake_runner,
+                root=tmp_root,
+            )
+            self.assertTrue(missing["result"]["isError"])
 
 
 if __name__ == "__main__":

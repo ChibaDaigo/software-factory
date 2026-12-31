@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,7 +15,134 @@ import build_mise  # noqa: E402
 
 REPO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+SINGLE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,80}$")
+
+
+def _is_valid_owner_repo(repo):
+    if not isinstance(repo, str) or not OWNER_REPO_RE.fullmatch(repo):
+        return False
+    owner_part, name_part = repo.split("/", 1)
+    return (
+        owner_part not in (".", "..")
+        and name_part not in (".", "..")
+        and bool(SINGLE_SEGMENT_RE.fullmatch(owner_part))
+        and bool(SINGLE_SEGMENT_RE.fullmatch(name_part))
+    )
+
+
+def _is_valid_branch(branch):
+    if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch):
+        return False
+    if ".." in branch or "//" in branch or branch.startswith(("/", "-")) or branch.endswith("/"):
+        return False
+    return True
+
+
+def parse_repo_spec(raw, default_owner=""):
+    """Normalize 'owner/repo', GitHub URL, or short repo name into a validated 'owner/repo'."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("リポジトリ名または GitHub URL を入力してください")
+    text = raw.strip()
+    if text.lower().startswith(("https://", "http://")):
+        parsed = urllib.parse.urlparse(text)
+        host = (parsed.hostname or "").lower()
+        if host not in ("github.com", "www.github.com"):
+            raise ValueError("GitHub の URL（https://github.com/owner/repo）を指定してください")
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) < 2:
+            raise ValueError("GitHub URL に owner/repo が含まれていません")
+        owner = parts[0]
+        repo_name = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+        candidate = f"{owner}/{repo_name}"
+    elif "/" in text:
+        parts = text.strip("/").split("/")
+        if len(parts) != 2:
+            raise ValueError("owner/repo 形式で指定してください（例: your-org/my-app）")
+        owner = parts[0]
+        repo_name = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+        candidate = f"{owner}/{repo_name}"
+    else:
+        owner = (default_owner or "").strip()
+        if not owner:
+            raise ValueError("owner/repo 形式で指定してください（例: your-org/my-app）")
+        repo_name = text[:-4] if text.endswith(".git") else text
+        candidate = f"{owner}/{repo_name}"
+
+    if not _is_valid_owner_repo(candidate):
+        raise ValueError(f"不正なリポジトリ指定です: {raw!r}（owner/repo 形式で指定してください）")
+    return candidate
+
+
+def inspect_github_repo(repo, integration_branch="", runner=None):
+    """Verify an existing GitHub repository via gh API and detect default/integration branches."""
+    if not _is_valid_owner_repo(repo):
+        raise ValueError(f"invalid repo: {repo!r} (expected owner/repo)")
+    exec_fn = runner or subprocess.run
+    proc = exec_fn(
+        ["gh", "api", f"repos/{repo}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"既存リポジトリを取得できませんでした ({repo}): {proc.stderr.strip()}")
+    try:
+        data = json.loads(proc.stdout or "")
+    except json.JSONDecodeError as err:
+        raise RuntimeError(f"リポジトリ情報の解析に失敗しました ({repo}): {err}") from err
+    if not isinstance(data, dict) or not data.get("full_name"):
+        raise RuntimeError(f"リポジトリ情報が不正です ({repo})")
+    if data.get("archived"):
+        raise ValueError(f"アーカイブ済みのリポジトリは接続できません: {data.get('full_name')}")
+    full_name = str(data["full_name"])
+    repo_name = str(data.get("name") or full_name.split("/", 1)[1])
+    default_branch = str(data.get("default_branch") or "main")
+    if not _is_valid_owner_repo(full_name) or not _is_valid_branch(default_branch):
+        raise RuntimeError(f"リポジトリ情報の検証に失敗しました: {full_name}")
+
+    requested_integ = (integration_branch or "").strip()
+    if requested_integ:
+        if not _is_valid_branch(requested_integ):
+            raise ValueError(f"不正なブランチ名です: {requested_integ!r}")
+        encoded = urllib.parse.quote(requested_integ, safe="")
+        br_proc = exec_fn(
+            ["gh", "api", f"repos/{full_name}/branches/{encoded}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+        if br_proc.returncode != 0:
+            raise RuntimeError(
+                f"指定された統合ブランチ '{requested_integ}' が {full_name} に存在しません: {br_proc.stderr.strip()}"
+            )
+        resolved_integ = requested_integ
+        has_integ = requested_integ != default_branch
+    else:
+        dev_proc = exec_fn(
+            ["gh", "api", f"repos/{full_name}/branches/develop"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+        if dev_proc.returncode == 0:
+            resolved_integ = "develop"
+            has_integ = True
+        else:
+            resolved_integ = default_branch
+            has_integ = False
+
+    return {
+        "repo": full_name,
+        "name": repo_name,
+        "production_branch": default_branch,
+        "integration_branch": resolved_integ,
+        "has_integration_branch": has_integ,
+        "private": bool(data.get("private", False)),
+    }
 
 
 def slugify_project_name(name):
@@ -76,9 +204,9 @@ def build_repo_entry(
 ):
     if not REPO_ID_RE.fullmatch(repo_id):
         raise ValueError(f"invalid --id: {repo_id!r} (lowercase alphanumeric and hyphens only)")
-    if not OWNER_REPO_RE.fullmatch(repo):
+    if not _is_valid_owner_repo(repo):
         raise ValueError(f"invalid --repo: {repo!r} (expected owner/repo)")
-    if not BRANCH_RE.fullmatch(integration_branch) or not BRANCH_RE.fullmatch(production_branch):
+    if not _is_valid_branch(integration_branch) or not _is_valid_branch(production_branch):
         raise ValueError("invalid branch name")
     if stack not in STACK_PRESETS:
         raise ValueError(f"unsupported stack: {stack!r}")
@@ -122,8 +250,9 @@ def register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
     data = json.loads(path.read_text(encoding="utf-8"))
     repos = data.get("repos") or []
     existing_idx = None
+    target_repo_lower = entry["repo"].lower()
     for idx, item in enumerate(repos):
-        if item.get("id") == entry["id"] or item.get("repo") == entry["repo"]:
+        if item.get("id") == entry["id"] or str(item.get("repo") or "").lower() == target_repo_lower:
             existing_idx = idx
             break
 
@@ -237,7 +366,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Onboard a new GitHub repository into Software Factory.")
     parser.add_argument("--id", required=True, help="Short slug id (e.g. my-app)")
     parser.add_argument("--name", help="Display name (defaults to --id)")
-    parser.add_argument("--repo", required=True, help="GitHub owner/repo (e.g. example/my-app)")
+    parser.add_argument("--repo", required=True, help="GitHub owner/repo (e.g. your-org/my-app)")
     parser.add_argument("--stack", choices=sorted(STACK_PRESETS.keys()), default="node-pnpm")
     parser.add_argument("--cadence", choices=["hourly", "daily"], default="hourly")
     parser.add_argument("--integration-branch", default="develop")
@@ -249,7 +378,7 @@ def main(argv=None):
     parser.add_argument("--init-labels", action="store_true", help="Create the 4 standard Factory labels on GitHub")
     parser.add_argument("--scaffold-dir", help="Local clone path to copy docs/factory/* and docs/DESIGN.md templates into")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing files or calling GitHub")
-    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--root", help="agent-utils root override")
     parser.add_argument("--registry", help="Registry JSON path override")
     args = parser.parse_args(argv)
 

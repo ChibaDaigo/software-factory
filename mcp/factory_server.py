@@ -80,6 +80,29 @@ def list_tools():
             "_meta": {"ui": {"visibility": ["app"]}},
         },
         {
+            "name": "list_available_repos",
+            "title": "List Available GitHub Repositories",
+            "description": "App-only tool to list accessible non-archived GitHub repositories not yet registered in factory-registry.json.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "connect_repo",
+            "title": "Connect Existing GitHub Repository",
+            "description": "App-only tool to connect an existing GitHub repository (owner/repo, GitHub URL, or short name) into Software Factory, initializing standard labels and registering it in factory-registry.json without modifying branches or code.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["repo"],
+                "properties": {
+                    "repo": {"type": "string", "description": "Existing GitHub repository (owner/repo, GitHub URL, or short name)"},
+                    "name": {"type": "string", "description": "Optional display name"},
+                    "stack": {"type": "string", "enum": ["node-pnpm", "rust", "python", "custom"]},
+                    "integration_branch": {"type": "string", "description": "Optional integration branch (empty = auto-detect develop or default branch)"},
+                },
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
             "name": "run_lifecycle_gc",
             "title": "Run Agent Lifecycle GC",
             "description": "App-only tool to archive finished/merged or stale Needs-you Factory agent conversations (and optionally delete archived conversations past retention TTL).",
@@ -260,6 +283,125 @@ def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
 
     onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
     return {"id": slug, "name": display_name, "repo": full_repo, "url": f"https://github.com/{full_repo}"}
+
+
+def list_available_github_repos(root=None, runner=None):
+    """List accessible non-archived GitHub repos not yet registered in factory-registry.json."""
+    base = Path(root).resolve() if root else ROOT
+    registry_path = base / "templates" / "factory-registry.json"
+    registry = build_mise.load_registry(base, registry_path=registry_path)
+    registered = {str(r.get("repo") or "").lower() for r in (registry.get("repos") or [])}
+    exec_fn = runner or subprocess.run
+    proc = exec_fn(
+        ["gh", "api", "user/repos?sort=pushed&per_page=50&affiliation=owner,collaborator,organization_member"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"GitHub リポジトリ一覧の取得に失敗しました: {proc.stderr.strip()}")
+    raw_items = json.loads(proc.stdout or "[]")
+    available = []
+    for item in raw_items:
+        if not isinstance(item, dict) or item.get("archived"):
+            continue
+        full_name = str(item.get("full_name") or "")
+        if not full_name or full_name.lower() in registered:
+            continue
+        available.append({
+            "full_name": full_name,
+            "name": str(item.get("name") or full_name.split("/", 1)[-1]),
+            "default_branch": str(item.get("default_branch") or "main"),
+            "private": bool(item.get("private", False)),
+        })
+    return available
+
+
+def connect_existing_repo(repo, name="", stack="node-pnpm", integration_branch="", root=None, runner=None):
+    """Verify an existing GitHub repo, ensure standard Factory labels, and register in factory-registry.json."""
+    base = Path(root).resolve() if root else ROOT
+    registry_path = base / "templates" / "factory-registry.json"
+    registry = build_mise.load_registry(base, registry_path=registry_path)
+    exec_fn = runner or subprocess.run
+
+    default_owner = onboard_repo.default_owner_from_registry(registry)
+    if not default_owner and isinstance(repo, str) and "/" not in repo.strip() and not repo.strip().startswith(("http://", "https://")):
+        login_proc = exec_fn(
+            ["gh", "api", "user", "--jq", ".login"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+        if login_proc.returncode == 0:
+            default_owner = login_proc.stdout.strip()
+
+    parsed_repo = onboard_repo.parse_repo_spec(repo, default_owner=default_owner)
+    existing_repos = registry.get("repos") or []
+    existing_repo_set = {str(r.get("repo") or "").lower() for r in existing_repos}
+    existing_id_set = {str(r.get("id") or "") for r in existing_repos}
+    if parsed_repo.lower() in existing_repo_set:
+        raise ValueError(f"すでに登録済みのリポジトリです: {parsed_repo}")
+
+    info = onboard_repo.inspect_github_repo(
+        parsed_repo,
+        integration_branch=(integration_branch or "").strip(),
+        runner=exec_fn,
+    )
+    canonical_repo = info["repo"]
+    if canonical_repo.lower() in existing_repo_set:
+        raise ValueError(f"すでに登録済みのリポジトリです: {canonical_repo}")
+
+    owner_part, repo_name_part = canonical_repo.split("/", 1)
+    slug = onboard_repo.slugify_project_name(repo_name_part)
+    if slug in existing_id_set:
+        base_slug = onboard_repo.slugify_project_name(f"{owner_part}-{repo_name_part}")
+        slug = base_slug
+        suffix = 2
+        while slug in existing_id_set:
+            tail = f"-{suffix}"
+            slug = f"{base_slug[: 32 - len(tail)].rstrip('-')}{tail}"
+            suffix += 1
+
+    display_name = (name or "").strip() or info["name"]
+    entry = onboard_repo.build_repo_entry(
+        repo_id=slug,
+        name=display_name,
+        repo=canonical_repo,
+        stack=stack or "node-pnpm",
+        cadence="hourly",
+        integration_branch=info["integration_branch"],
+        production_branch=info["production_branch"],
+    )
+    onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=True)
+
+    for lbl in registry.get("standard_labels") or []:
+        lbl_proc = exec_fn(
+            [
+                "gh", "label", "create", lbl["name"],
+                "--repo", canonical_repo,
+                "--color", lbl["color"],
+                "--description", lbl["description"],
+                "--force",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=20,
+        )
+        if lbl_proc.returncode != 0:
+            raise RuntimeError(f"標準ラベル初期化失敗 ({lbl['name']}): {lbl_proc.stderr.strip()}")
+
+    onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
+    return {
+        "id": slug,
+        "name": display_name,
+        "repo": canonical_repo,
+        "integration_branch": info["integration_branch"],
+        "production_branch": info["production_branch"],
+        "url": f"https://github.com/{canonical_repo}",
+    }
 
 
 def summarize_mise(mise):
@@ -497,6 +639,34 @@ def handle_message(msg, fetcher=None, issue_runner=None, root=None):
                     "result": {
                         "content": [{"type": "text", "text": f"Created & onboarded {created_proj['repo']}"}],
                         "structuredContent": {**created_proj, "mise": mise},
+                    },
+                }
+            if name == "list_available_repos":
+                repos = list_available_github_repos(root=root, runner=issue_runner)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Found {len(repos)} available repositories"}],
+                        "structuredContent": {"repos": repos},
+                    },
+                }
+            if name == "connect_repo":
+                connected = connect_existing_repo(
+                    arguments.get("repo"),
+                    name=arguments.get("name") or "",
+                    stack=arguments.get("stack") or "node-pnpm",
+                    integration_branch=arguments.get("integration_branch") or "",
+                    root=root,
+                    runner=issue_runner,
+                )
+                mise = fetch_mise(fetcher=fetcher, root=root)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "content": [{"type": "text", "text": f"Connected existing repo {connected['repo']}"}],
+                        "structuredContent": {**connected, "mise": mise},
                     },
                 }
             if name == "run_lifecycle_gc":
