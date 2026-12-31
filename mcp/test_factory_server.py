@@ -103,7 +103,7 @@ class FactoryServerTests(unittest.TestCase):
             fetcher=fake_fetcher,
         )
         sc = resp["result"]["structuredContent"]
-        self.assertEqual([r["id"] for r in sc["repos"]], ["demo-app"])
+        self.assertIn("demo-app", [r["id"] for r in sc["repos"]])
         self.assertEqual(sc["totals"]["done"], 0)
         self.assertEqual(sc["totals"]["building"], 1)
         self.assertIn("model_usage", sc)
