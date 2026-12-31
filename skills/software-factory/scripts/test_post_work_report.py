@@ -96,8 +96,32 @@ class PostWorkReportTests(unittest.TestCase):
             runner=fake_runner,
         )
         self.assertTrue(done_res["marked_done"])
+        self.assertTrue(done_res["closed_issue"])
         self.assertTrue(any(payload == '{"labels": ["agent-done"]}' for _, payload in calls))
         self.assertTrue(any("DELETE" in argv and "agent-in-progress" in " ".join(argv) for argv, _ in calls))
+        self.assertTrue(
+            any(
+                "PATCH" in argv
+                and "repos/example/demo-app/issues/243" in " ".join(argv)
+                and '"state": "closed"' in (payload or "")
+                for argv, payload in calls
+            )
+        )
+
+        calls.clear()
+        keep_open = post_work_report.post_work_report(
+            "demo-app", 244, result="完了だがオープン維持", verification="OK", mark_done=True, close_issue=False, runner=fake_runner
+        )
+        self.assertFalse(keep_open["closed_issue"])
+        self.assertFalse(any("PATCH" in argv for argv, _ in calls))
+
+        def pr_runner(argv, **kwargs):
+            return subprocess.CompletedProcess(
+                argv, 0, stdout='{"number": 245, "pull_request": {"url": "https://example.invalid/pr/245"}}', stderr=""
+            )
+
+        with self.assertRaises(ValueError):
+            post_work_report.post_work_report("demo-app", 245, result="完了", verification="OK", mark_done=True, runner=pr_runner)
 
     def test_verify_handoff_fails_when_in_progress_or_missing_report_and_passes_when_reported(self):
         def bad_runner(argv, **kwargs):
@@ -227,14 +251,55 @@ class PostWorkReportTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             post_work_report.merge_and_report_develop("demo-app", 242, "abc123", "res", "ver", runner=rerun_fail_runner)
 
-        # Clean develop PR squash-merges and posts confirmation report
-        calls, ok_runner = make_runner()
+        def make_linked_runner():
+            linked_calls = []
+
+            def runner(argv, **kwargs):
+                linked_calls.append((argv, kwargs.get("input")))
+                joined = " ".join(argv)
+                if "pulls/242/merge" in joined:
+                    return subprocess.CompletedProcess(argv, 0, stdout='{"merged": true}', stderr="")
+                if "pulls/242" in joined:
+                    return subprocess.CompletedProcess(
+                        argv,
+                        0,
+                        stdout=json.dumps({
+                            "body": "Summary\nCloses #101\nFixes #102\nResolves #404\nCloses #245\n```md\nCloses #999\n```\nRefs other/repo#55",
+                            "base": {"ref": "develop", "repo": {"full_name": "example/demo-app"}},
+                            "head": {"sha": "abc123", "repo": {"full_name": "example/demo-app"}},
+                        }),
+                        stderr="",
+                    )
+                if "issues/404" in joined and "-X" not in argv:
+                    return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 404: Not Found")
+                if "issues/245" in joined and "-X" not in argv:
+                    return subprocess.CompletedProcess(
+                        argv, 0, stdout='{"number": 245, "pull_request": {"url": "https://example.invalid/pr/245"}}', stderr=""
+                    )
+                if "check-runs" in joined:
+                    checks = [
+                        {"name": "Lint / Typecheck", "status": "completed", "conclusion": "success"},
+                        {"name": "semgrep (SAST)", "status": "completed", "conclusion": "success"},
+                        {"name": "gitleaks (secret scan)", "status": "completed", "conclusion": "success"},
+                        {"name": "License Check (production dependencies)", "status": "completed", "conclusion": "success"},
+                    ]
+                    return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"check_runs": checks}), stderr="")
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout='{"html_url": "https://example.invalid/example/demo-app/issues/101#c1"}', stderr=""
+                )
+
+            return linked_calls, runner
+
+        calls, ok_runner = make_linked_runner()
         merged = post_work_report.merge_and_report_develop(
-            "demo-app", 242, "abc123", "チュートリアル画面を実装", "全テスト・薄いCI通過", runner=ok_runner
+            "demo-app", 242, "abc123", "チュートリアル画面を実装", "全テスト・薄いCI通過", closes_issues=[103], runner=ok_runner
         )
         self.assertTrue(merged["merged"])
+        self.assertEqual(merged["closed_issues"], [101, 102, 103])
+        self.assertEqual({s["number"] for s in merged["skipped_issues"]}, {245, 404})
         self.assertTrue(any("pulls/242/merge" in " ".join(a) and '"sha": "abc123"' in (i or "") for a, i in calls))
         self.assertTrue(any("issues/242/comments" in " ".join(a) and "自動マージ" in (i or "") for a, i in calls))
+        self.assertTrue(any("PATCH" in a and "issues/101" in " ".join(a) and '"state": "closed"' in (i or "") for a, i in calls))
 
     def test_posts_via_gh_api_input_json_and_supports_dry_run(self):
         calls = []

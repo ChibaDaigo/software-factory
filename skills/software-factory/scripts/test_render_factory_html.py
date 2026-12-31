@@ -94,6 +94,8 @@ class RenderFactoryHtmlTests(unittest.TestCase):
         self.assertIn("やりとり", html)
         self.assertIn("post_comment", html)
         self.assertIn("確認済みにする", html)
+        self.assertIn("再開して作業待ちへ", html)
+        self.assertIn("Issueをクローズ", html)
         self.assertIn("追加修正を依頼", html)
         self.assertIn("作業待ち", html)
         self.assertIn("作業中", html)

@@ -32,10 +32,10 @@ disable-model-invocation: false
 カンバンは 作業待ち（`queued`）→ 作業中（`building`）→ 完了（`done`）→ 確認済み（`confirmed`）の 4 レーンで運用する。
 本人の確認待ちは完了条件に含めず、以下の条件を満たした時点で AI が自律的に `完了` へ移してエージェントを即停止する。
 
-- コード変更あり（`develop` 向け）: 最小実装・`verify_cloud.py`・`nits diff --gate 0.9`・（依存更新時は `check_cve.py`）・別文脈レビュー・必須 Thin CI 全通過後、`post_work_report.py --merge-develop --head-sha <sha>` で `develop` へ squash マージ＋完了報告（見た目変更時は `--visual` 添付）＋`--verify-handoff` 通過で完了としエージェント即停止
-- PR 不要タスク（調査・設計比較・ドキュメント・Sub-Issue 分割）: `post_work_report.py --mark-done` で `agent-done` 付与＋完了報告（見た目変更時は `--visual` 添付）＋`--verify-handoff` 通過で完了としエージェント即停止
+- コード変更あり（`develop` 向け）: 最小実装・`verify_cloud.py`・`nits diff --gate 0.9`・（依存更新時は `check_cve.py`）・別文脈レビュー・必須 Thin CI 全通過後、`post_work_report.py --merge-develop --head-sha <sha>` で `develop` へ squash マージ＋紐づく Issue の自動クローズ＋完了報告（見た目変更時は `--visual` 添付）＋`--verify-handoff` 通過で完了としエージェント即停止
+- PR 不要タスク（調査・設計比較・ドキュメント・Sub-Issue 分割）: `post_work_report.py --mark-done` で `agent-done` 付与＋Issue 自動クローズ＋完了報告（見た目変更時は `--visual` 添付）＋`--verify-handoff` 通過で完了としエージェント即停止
 - 本番昇格 PR（`main` 向け）: 準備と完了報告を投稿して `完了`（`本番承認待ち`）でエージェント即停止（`main` 自動マージは行わない）
-- 事後の確認・追加修正: オーナーが `完了` カードを確認して問題なければ確認済みへ移動（`owner-confirmed` 付与 → `確認済み`）。追加修正がある場合はカードへ返信（または `追加修正を依頼`）するだけで自動的に `作業待ち`（優先 0）へ戻り次サイクルで再実行される
+- 双方向同期（GitHub ↔ Factory）: GitHub 側でクローズされた Factory 管理 Issue は `完了`（`agent-done`）または `確認済み`（`owner-confirmed`・手動クローズ）へ自動反映し、Factory 側の `確認済みにする`・`Issueをクローズ` は GitHub Issue をクローズ、`再開して作業待ちへ`・`追加修正を依頼` は閉じた Issue を再オープンして `作業待ち` へ戻す
 
 ## 自律サイクルの実行手順（毎時最大 4 件 / 10 分おき最大 2 件）
 

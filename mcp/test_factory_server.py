@@ -190,13 +190,48 @@ class FactoryServerTests(unittest.TestCase):
         confirm_resp = factory_server.handle_message(
             {
                 "jsonrpc": "2.0", "id": 18, "method": "tools/call",
-                "params": {"name": "update_item_label", "arguments": {"repo_id": "demo-app", "number": 238, "action": "confirm"}},
+                "params": {"name": "update_item_label", "arguments": {"repo_id": "demo-app", "kind": "issue", "number": 238, "action": "confirm"}},
             },
             fetcher=fake_fetcher,
             issue_runner=fake_runner,
         )
         self.assertFalse(confirm_resp["result"].get("isError", False))
         self.assertTrue(any(payload == '{"labels": ["owner-confirmed"]}' for _, payload in calls))
+        self.assertTrue(
+            any("PATCH" in argv and "repos/example/demo-app/issues/238" in " ".join(argv) and '"state": "closed"' in (payload or "") for argv, payload in calls)
+        )
+
+        calls.clear()
+        reopen_resp = factory_server.handle_message(
+            {
+                "jsonrpc": "2.0", "id": 182, "method": "tools/call",
+                "params": {"name": "update_item_label", "arguments": {"repo_id": "demo-app", "kind": "issue", "number": 238, "action": "reopen"}},
+            },
+            fetcher=fake_fetcher,
+            issue_runner=fake_runner,
+        )
+        self.assertFalse(reopen_resp["result"].get("isError", False))
+        self.assertTrue(any("PATCH" in argv and '"state": "open"' in (payload or "") for argv, payload in calls))
+
+        close_pr_err = factory_server.handle_message(
+            {
+                "jsonrpc": "2.0", "id": 184, "method": "tools/call",
+                "params": {"name": "update_item_label", "arguments": {"repo_id": "demo-app", "kind": "pr", "number": 239, "action": "close"}},
+            },
+            fetcher=fake_fetcher,
+            issue_runner=fake_runner,
+        )
+        self.assertTrue(close_pr_err["result"]["isError"])
+
+        reopen_pr_err = factory_server.handle_message(
+            {
+                "jsonrpc": "2.0", "id": 187, "method": "tools/call",
+                "params": {"name": "update_item_label", "arguments": {"repo_id": "demo-app", "kind": "pr", "number": 239, "action": "reopen"}},
+            },
+            fetcher=fake_fetcher,
+            issue_runner=fake_runner,
+        )
+        self.assertTrue(reopen_pr_err["result"]["isError"])
 
         calls.clear()
         ready_resp = factory_server.handle_message(
@@ -385,7 +420,14 @@ class FactoryServerTests(unittest.TestCase):
             self.assertEqual(sc["integration_branch"], "main")
             self.assertEqual(sc["production_branch"], "main")
             self.assertFalse(any("-X POST user/repos" in " ".join(a) for a, _ in calls))
-            self.assertTrue(any("gh label create" in " ".join(a) and "example/existing-tool" in " ".join(a) for a, _ in calls))
+            self.assertFalse(any("gh label" in " ".join(a) for a, _ in calls))
+            self.assertTrue(
+                any(
+                    "gh api -X POST repos/example/existing-tool/labels" in " ".join(a)
+                    and '"name": "agent-ready"' in (inp or "")
+                    for a, inp in calls
+                )
+            )
 
             dup = factory_server.handle_message(
                 {

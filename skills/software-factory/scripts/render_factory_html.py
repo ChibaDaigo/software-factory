@@ -1305,20 +1305,74 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             try {{
               const res = await rpcRequest("tools/call", {{
                 name: "update_item_label",
-                arguments: {{ repo_id: item.repo_id, number: item.number, action: "confirm" }}
+                arguments: {{ repo_id: item.repo_id, kind: item.kind, number: item.number, action: "confirm" }}
               }});
               if (res && res.isError) {{ status.textContent = extractErrorText(res, "更新失敗"); return; }}
               if (res && res.structuredContent && res.structuredContent.mise) {{
                 state = res.structuredContent.mise;
                 playSound("success");
                 celebrateBurst(confirmBtn);
-                showToast("確認済みへ移動しました", "success");
+                showToast(item.kind === "issue" ? "確認済みにして Issue をクローズしました" : "確認済みへ移動しました", "success");
                 renderAll();
               }}
             }} catch (_) {{ status.textContent = "更新失敗"; }}
             finally {{ confirmBtn.disabled = false; }}
           }});
           wrap.appendChild(confirmBtn);
+        }}
+
+        if (item.kind === "issue" && item.column === "confirmed") {{
+          const reopenBtn = el("button", "btn", "");
+          reopenBtn.type = "button";
+          reopenBtn.appendChild(iconSvg("refresh", 13));
+          reopenBtn.appendChild(el("span", "", "再開して作業待ちへ"));
+          reopenBtn.addEventListener("click", async () => {{
+            reopenBtn.disabled = true;
+            status.textContent = "Issue を再開中...";
+            try {{
+              const res = await rpcRequest("tools/call", {{
+                name: "update_item_label",
+                arguments: {{ repo_id: item.repo_id, kind: "issue", number: item.number, action: "reopen" }}
+              }});
+              if (res && res.isError) {{ status.textContent = extractErrorText(res, "再開失敗"); return; }}
+              if (res && res.structuredContent && res.structuredContent.mise) {{
+                state = res.structuredContent.mise;
+                playSound("success");
+                celebrateBurst(reopenBtn);
+                showToast("Issue を再開して作業待ちへ戻しました", "success");
+                renderAll();
+              }}
+            }} catch (_) {{ status.textContent = "再開失敗"; }}
+            finally {{ reopenBtn.disabled = false; }}
+          }});
+          wrap.appendChild(reopenBtn);
+        }}
+
+        if (item.kind === "issue" && !item.is_closed && (item.column === "queued" || item.column === "building")) {{
+          const closeBtn = el("button", "btn", "");
+          closeBtn.type = "button";
+          closeBtn.appendChild(iconSvg("archive", 13));
+          closeBtn.appendChild(el("span", "", "Issueをクローズ"));
+          closeBtn.addEventListener("click", async () => {{
+            closeBtn.disabled = true;
+            status.textContent = "Issue をクローズ中...";
+            try {{
+              const res = await rpcRequest("tools/call", {{
+                name: "update_item_label",
+                arguments: {{ repo_id: item.repo_id, kind: "issue", number: item.number, action: "close" }}
+              }});
+              if (res && res.isError) {{ status.textContent = extractErrorText(res, "クローズ失敗"); return; }}
+              if (res && res.structuredContent && res.structuredContent.mise) {{
+                state = res.structuredContent.mise;
+                playSound("success");
+                celebrateBurst(closeBtn);
+                showToast("Issue をクローズして確認済みへ移動しました", "success");
+                renderAll();
+              }}
+            }} catch (_) {{ status.textContent = "クローズ失敗"; }}
+            finally {{ closeBtn.disabled = false; }}
+          }});
+          wrap.appendChild(closeBtn);
         }}
 
         if (!isProdGate) {{

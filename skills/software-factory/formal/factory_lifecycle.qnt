@@ -239,6 +239,23 @@ module factory_lifecycle {
     prodAutoMerged' = prodAutoMerged,
   }
 
+  // Owner reopens a Confirmed or Closed Issue (via Factory UI or GitHub reopen + comment) -> back to Queued
+  action ownerReopen(i: int): bool = all {
+    work.get(i) == Confirmed or work.get(i) == Closed,
+    agent.get(i) != Running,
+    work' = work.set(i, Queued),
+    attempts' = attempts.set(i, 0),
+    agent' = agent,
+    branch' = branch,
+    archivedTicks' = archivedTicks,
+    protectedAgent' = protectedAgent,
+    processedInCycle' = processedInCycle,
+    priority' = priority,
+    openHumanProposals' = openHumanProposals,
+    priorityInversion' = priorityInversion,
+    prodAutoMerged' = prodAutoMerged,
+  }
+
   // Owner closes/cancels a non-running item
   action closeItem(i: int): bool = all {
     work.get(i) != Confirmed,
@@ -341,6 +358,7 @@ module factory_lifecycle {
       prepareProduction(i),
       ownerConfirm(i),
       ownerRequestRevision(i),
+      ownerReopen(i),
       recordFailure(i),
       closeItem(i),
       toggleProtect(i),

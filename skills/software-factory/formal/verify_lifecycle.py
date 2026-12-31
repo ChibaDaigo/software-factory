@@ -200,6 +200,25 @@ def successors(state, broken=None):
                 ),
             ))
 
+        # ownerReopen: Confirmed / Closed -> Queued (bidirectional sync on Issue reopen)
+        if w in ("Confirmed", "Closed") and a != "Running":
+            out.append((
+                f"ownerReopen({i})",
+                (
+                    replace_at(work, i, "Queued"),
+                    agent,
+                    branch,
+                    prio,
+                    replace_at(att, i, 0),
+                    arch,
+                    prot,
+                    batch,
+                    open_h,
+                    prio_inv,
+                    prod_auto,
+                ),
+            ))
+
         # closeItem
         if w not in ("Confirmed", "Closed") and a != "Running":
             out.append((
@@ -301,6 +320,7 @@ def explore(broken=None):
         "done_agent_deleted_after_ttl": False,
         "owner_confirmed_reachable": False,
         "owner_revision_requeued_after_archive": False,
+        "owner_reopen_from_confirmed_or_closed": False,
         "prod_prepared_and_confirmed": False,
         "human_proposal_cap_reached": False,
     }
@@ -323,6 +343,8 @@ def explore(broken=None):
         for act, nxt in successors(cur, broken=broken):
             if act.startswith("startWork(") and cur[1][int(act[-2])] == "Archived":
                 reachability["owner_revision_requeued_after_archive"] = True
+            if act.startswith("ownerReopen("):
+                reachability["owner_reopen_from_confirmed_or_closed"] = True
 
             viols = check_invariants(nxt, prev_state=cur, action=act)
             if viols:

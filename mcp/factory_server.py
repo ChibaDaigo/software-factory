@@ -21,9 +21,9 @@ import onboard_repo  # noqa: E402
 import render_factory_html  # noqa: E402
 
 APP_URI = "ui://software-factory/app.html"
-SERVER_INFO = {"name": "software-factory", "version": "1.4.0"}
+SERVER_INFO = {"name": "software-factory", "version": "1.5.0"}
 PROTOCOL_VERSION = "2025-03-26"
-VALID_LABEL_ACTIONS = {"unblock", "ready", "block", "confirm", "reopen"}
+VALID_LABEL_ACTIONS = {"unblock", "ready", "block", "confirm", "reopen", "close"}
 
 
 def list_tools():
@@ -167,14 +167,15 @@ def list_tools():
         {
             "name": "update_item_label",
             "title": "Update Factory State Label",
-            "description": "App-only tool to toggle Factory workflow labels (confirm / reopen / ready / unblock / block) on a PR or Issue in a registered Factory repo.",
+            "description": "App-only tool to toggle Factory workflow labels and sync GitHub Issue open/closed state (confirm / close / reopen / ready / unblock / block) in a registered Factory repo.",
             "inputSchema": {
                 "type": "object",
                 "required": ["repo_id", "number", "action"],
                 "properties": {
                     "repo_id": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["pr", "issue"]},
                     "number": {"type": "integer", "minimum": 1},
-                    "action": {"type": "string", "enum": ["confirm", "reopen", "unblock", "ready", "block"]},
+                    "action": {"type": "string", "enum": ["confirm", "close", "reopen", "unblock", "ready", "block"]},
                 },
             },
             "_meta": {"ui": {"visibility": ["app"]}},
@@ -224,6 +225,80 @@ def fetch_mise(repo_id=None, fetcher=None, root=None, refresh_usage_flag=False, 
     return mise
 
 
+def ensure_standard_labels(repo_full_name, labels, exec_fn):
+    """Idempotently create or update standard Factory labels via GitHub REST API (compatible with all gh versions)."""
+    for lbl in labels or []:
+        name = str(lbl.get("name") or "").strip()
+        if not name:
+            continue
+        color = str(lbl.get("color") or "ededed").lstrip("#")
+        description = str(lbl.get("description") or "")
+        create_payload = json.dumps({"name": name, "color": color, "description": description}, ensure_ascii=False)
+        proc = exec_fn(
+            ["gh", "api", "-X", "POST", f"repos/{repo_full_name}/labels", "--input", "-"],
+            input=create_payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=20,
+        )
+        if proc.returncode == 0:
+            continue
+        err_text = f"{proc.stderr or ''}\n{proc.stdout or ''}"
+        if "already_exists" in err_text or "422" in err_text:
+            encoded = urllib.parse.quote(name, safe="")
+            patch_payload = json.dumps({"color": color, "description": description}, ensure_ascii=False)
+            patch_proc = exec_fn(
+                ["gh", "api", "-X", "PATCH", f"repos/{repo_full_name}/labels/{encoded}", "--input", "-"],
+                input=patch_payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=20,
+            )
+            if patch_proc.returncode == 0:
+                continue
+            raise RuntimeError(f"標準ラベル更新失敗 ({name}): {(patch_proc.stderr or '').strip()}")
+        raise RuntimeError(f"標準ラベル初期化失敗 ({name}): {(proc.stderr or '').strip()}")
+
+
+def assert_is_issue(repo_full_name, number, exec_fn):
+    """Fail closed unless GitHub confirms #number is an Issue (not a Pull Request)."""
+    proc = exec_fn(
+        ["gh", "api", f"repos/{repo_full_name}/issues/{number}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Issue 確認失敗 (#{number}): {(proc.stderr or proc.stdout or '').strip()}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as err:
+        raise RuntimeError(f"Issue 情報の解析に失敗しました (#{number}): {err}") from err
+    if not isinstance(data, dict) or "pull_request" in data:
+        raise ValueError(f"#{number} は PR のため Issue 状態変更の対象外です")
+
+
+def set_issue_state(repo_full_name, number, state, exec_fn, state_reason=None):
+    """Verify #number is an Issue and sync its GitHub open/closed state via REST API."""
+    assert_is_issue(repo_full_name, number, exec_fn)
+    payload = {"state": state}
+    if state_reason:
+        payload["state_reason"] = state_reason
+    proc = exec_fn(
+        ["gh", "api", "-X", "PATCH", f"repos/{repo_full_name}/issues/{number}", "--input", "-"],
+        input=json.dumps(payload),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Issue 状態更新失敗 (#{number} -> {state}): {(proc.stderr or '').strip()}")
+
+
 def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
     """Create a private GitHub repo + develop branch + 4 labels and register in factory-registry.json."""
     base = Path(root).resolve() if root else ROOT
@@ -266,20 +341,7 @@ def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
         runner=exec_fn,
     )
 
-    for lbl in registry.get("standard_labels") or []:
-        exec_fn(
-            [
-                "gh", "label", "create", lbl["name"],
-                "--repo", full_repo,
-                "--color", lbl["color"],
-                "--description", lbl["description"],
-                "--force",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=20,
-        )
+    ensure_standard_labels(full_repo, registry.get("standard_labels") or [], exec_fn)
 
     onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
     return {"id": slug, "name": display_name, "repo": full_repo, "url": f"https://github.com/{full_repo}"}
@@ -376,22 +438,7 @@ def connect_existing_repo(repo, name="", stack="node-pnpm", integration_branch="
     )
     onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=True)
 
-    for lbl in registry.get("standard_labels") or []:
-        lbl_proc = exec_fn(
-            [
-                "gh", "label", "create", lbl["name"],
-                "--repo", canonical_repo,
-                "--color", lbl["color"],
-                "--description", lbl["description"],
-                "--force",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=20,
-        )
-        if lbl_proc.returncode != 0:
-            raise RuntimeError(f"標準ラベル初期化失敗 ({lbl['name']}): {lbl_proc.stderr.strip()}")
+    ensure_standard_labels(canonical_repo, registry.get("standard_labels") or [], exec_fn)
 
     onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
     return {
@@ -510,6 +557,8 @@ def post_comment_in_registered_repo(repo_id, number, body, unblock=False, kind=N
         raise RuntimeError(f"コメント投稿失敗: {proc.stderr.strip()}")
     handed_label = None
     if unblock:
+        if kind == "issue":
+            set_issue_state(target["repo"], item_num, "open", exec_fn, state_reason="reopened")
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
         remove_label_if_present(target["repo"], item_num, "owner-confirmed", exec_fn)
         remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
@@ -522,12 +571,15 @@ def post_comment_in_registered_repo(repo_id, number, body, unblock=False, kind=N
     return {"repo": target["repo"], "number": item_num, "unblocked": bool(unblock), "handed_label": handed_label}
 
 
-def update_label_in_registered_repo(repo_id, number, action, root=None, runner=None):
+def update_label_in_registered_repo(repo_id, number, action, kind=None, root=None, runner=None):
     item_num = validate_item_number(number)
     if action not in VALID_LABEL_ACTIONS:
         raise ValueError(f"未対応の action です: {action}")
+    if kind is not None and kind not in ("pr", "issue"):
+        raise ValueError("kind は pr または issue を指定する")
     target = resolve_registered_repo(repo_id, root=root)
     exec_fn = runner or subprocess.run
+    issue_state = None
     if action == "unblock":
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
     elif action == "ready":
@@ -536,15 +588,31 @@ def update_label_in_registered_repo(repo_id, number, action, root=None, runner=N
     elif action == "block":
         add_label(target["repo"], item_num, "agent-blocked", exec_fn)
     elif action == "confirm":
+        if kind == "issue":
+            set_issue_state(target["repo"], item_num, "closed", exec_fn, state_reason="completed")
+            issue_state = "closed"
         remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
         add_label(target["repo"], item_num, "owner-confirmed", exec_fn)
+    elif action == "close":
+        if kind != "issue":
+            raise ValueError("close は Issue のみ対象です")
+        set_issue_state(target["repo"], item_num, "closed", exec_fn, state_reason="completed")
+        issue_state = "closed"
+        for lbl in ("agent-in-progress", "agent-pr-open", "agent-ready", "agent-blocked", "agent-done", "agent-proposal"):
+            remove_label_if_present(target["repo"], item_num, lbl, exec_fn)
+        add_label(target["repo"], item_num, "owner-confirmed", exec_fn)
     elif action == "reopen":
+        if kind == "pr":
+            raise ValueError("reopen は Issue のみ対象です")
+        if kind == "issue":
+            set_issue_state(target["repo"], item_num, "open", exec_fn, state_reason="reopened")
+            issue_state = "open"
         remove_label_if_present(target["repo"], item_num, "owner-confirmed", exec_fn)
         remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
         add_label(target["repo"], item_num, "agent-ready", exec_fn)
-    return {"repo": target["repo"], "number": item_num, "action": action}
+    return {"repo": target["repo"], "number": item_num, "action": action, "issue_state": issue_state}
 
 
 def handle_message(msg, fetcher=None, issue_runner=None, root=None):
@@ -745,6 +813,7 @@ def handle_message(msg, fetcher=None, issue_runner=None, root=None):
                     arguments.get("repo_id"),
                     arguments.get("number"),
                     arguments.get("action"),
+                    kind=arguments.get("kind"),
                     root=root,
                     runner=issue_runner,
                 )

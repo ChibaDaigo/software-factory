@@ -15,6 +15,11 @@ import build_mise  # noqa: E402
 REPORT_MARKER = "<!-- factory-work-report -->"
 BLOCKED_MARKER = "<!-- factory-blocked-summary -->"
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+FENCED_CODE_RE = re.compile(r"```.*?```", re.S)
+CLOSING_ISSUE_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\s*:?\s+#(\d+)\b",
+    re.I,
+)
 MAX_FIELD_LEN = 200
 MAX_VISUALS = 3
 BLOCKED_REMOVE_LABELS = ("agent-in-progress", "agent-pr-open", "agent-ready")
@@ -159,6 +164,54 @@ def _sync_done_labels(repo_full_name, number, exec_fn):
         raise RuntimeError(f"agent-done ラベル付与失敗: {add_proc.stderr.strip()}")
 
 
+def extract_closing_issues(body, exclude_number=None):
+    """Extract same-repo issue numbers referenced by GitHub closing keywords outside code blocks."""
+    if not isinstance(body, str) or not body.strip():
+        return []
+    cleaned = FENCED_CODE_RE.sub("", HTML_COMMENT_RE.sub("", body))
+    nums = set()
+    for match in CLOSING_ISSUE_RE.finditer(cleaned):
+        val = int(match.group(1))
+        if val > 0 and val != exclude_number:
+            nums.add(val)
+    return sorted(nums)
+
+
+def _fetch_issue_meta(repo_full_name, number, exec_fn):
+    proc = exec_fn(
+        ["gh", "api", f"repos/{repo_full_name}/issues/{number}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        return {"exists": False, "is_pr": False, "error": (proc.stderr or proc.stdout or "").strip()}
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as err:
+        return {"exists": False, "is_pr": False, "error": str(err)}
+    if not isinstance(data, dict):
+        return {"exists": False, "is_pr": False, "error": "invalid JSON object"}
+    return {"exists": True, "is_pr": "pull_request" in data, "state": str(data.get("state") or "")}
+
+
+def _set_issue_state(repo_full_name, number, state, exec_fn, state_reason=None):
+    payload = {"state": state}
+    if state_reason:
+        payload["state_reason"] = state_reason
+    proc = exec_fn(
+        ["gh", "api", "-X", "PATCH", f"repos/{repo_full_name}/issues/{number}", "--input", "-"],
+        input=json.dumps(payload),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Issue 状態更新失敗 (#{number} -> {state}): {proc.stderr.strip()}")
+
+
 def post_work_report(
     repo_id,
     number,
@@ -169,6 +222,7 @@ def post_work_report(
     visuals=None,
     mark_blocked=False,
     mark_done=False,
+    close_issue=True,
     why="",
     tried="",
     ask="",
@@ -208,11 +262,19 @@ def post_work_report(
             "dry_run": True,
             "marked_blocked": bool(mark_blocked),
             "marked_done": bool(mark_done),
+            "closed_issue": False,
             "body": body,
             "url": "",
         }
 
     exec_fn = runner or subprocess.run
+    if mark_done and close_issue:
+        meta = _fetch_issue_meta(target["repo"], number, exec_fn)
+        if not meta["exists"]:
+            raise RuntimeError(f"Issue 確認失敗 (#{number}): {meta.get('error', '')}")
+        if meta["is_pr"]:
+            raise ValueError(f"PR (#{number}) に対して --mark-done の Issue クローズは実行できません（--keep-open を指定してください）")
+
     payload = json.dumps({"body": body}, ensure_ascii=False)
     proc = exec_fn(
         ["gh", "api", "-X", "POST", f"repos/{target['repo']}/issues/{number}/comments", "--input", "-"],
@@ -224,10 +286,6 @@ def post_work_report(
     )
     if proc.returncode != 0:
         raise RuntimeError(f"作業報告の投稿に失敗しました: {proc.stderr.strip()}")
-    if mark_blocked:
-        _sync_blocked_labels(target["repo"], number, exec_fn)
-    elif mark_done:
-        _sync_done_labels(target["repo"], number, exec_fn)
     url = ""
     raw_out = (proc.stdout or "").strip()
     if raw_out:
@@ -235,12 +293,21 @@ def post_work_report(
             url = str(json.loads(raw_out).get("html_url") or "")
         except json.JSONDecodeError:
             url = ""
+    closed_issue = False
+    if mark_blocked:
+        _sync_blocked_labels(target["repo"], number, exec_fn)
+    elif mark_done:
+        if close_issue:
+            _set_issue_state(target["repo"], number, "closed", exec_fn, state_reason="completed")
+            closed_issue = True
+        _sync_done_labels(target["repo"], number, exec_fn)
     return {
         "repo": target["repo"],
         "number": number,
         "dry_run": False,
         "marked_blocked": bool(mark_blocked),
         "marked_done": bool(mark_done),
+        "closed_issue": closed_issue,
         "body": body,
         "url": url,
     }
@@ -316,6 +383,7 @@ def merge_and_report_develop(
     attention="",
     action="",
     visuals=None,
+    closes_issues=None,
     dry_run=False,
     root=None,
     runner=None,
@@ -416,8 +484,22 @@ def merge_and_report_develop(
     if failed_other:
         raise RuntimeError(f"失敗している CI チェックがあります: {', '.join(sorted(failed_other))}")
 
+    linked_issues = set(extract_closing_issues(pr.get("body") or "", exclude_number=number))
+    for explicit in closes_issues or []:
+        if isinstance(explicit, int) and not isinstance(explicit, bool) and explicit > 0 and explicit != number:
+            linked_issues.add(explicit)
+    linked_sorted = sorted(linked_issues)
+
     if dry_run:
-        return {"repo": repo_full, "number": number, "merged": False, "dry_run": True, "sha": actual_sha, "body": validated_body}
+        return {
+            "repo": repo_full,
+            "number": number,
+            "merged": False,
+            "dry_run": True,
+            "sha": actual_sha,
+            "closed_issues": linked_sorted,
+            "body": validated_body,
+        }
 
     merge_proc = exec_fn(
         ["gh", "api", "-X", "PUT", f"repos/{repo_full}/pulls/{number}/merge", "--input", "-"],
@@ -442,12 +524,39 @@ def merge_and_report_develop(
         root=root,
         runner=exec_fn,
     )
+    closed_issues = []
+    skipped_issues = []
+    for issue_num in linked_sorted:
+        meta = _fetch_issue_meta(repo_full, issue_num, exec_fn)
+        if not meta["exists"]:
+            skipped_issues.append({"number": issue_num, "reason": f"not_found: {meta.get('error', '')}"})
+            continue
+        if meta["is_pr"]:
+            skipped_issues.append({"number": issue_num, "reason": "is_pull_request"})
+            continue
+        try:
+            post_work_report(
+                repo_id=repo_id,
+                number=issue_num,
+                result=f"PR #{number} の {integ_branch} 統合に伴い完了・クローズ",
+                verification=f"PR #{number} にて検証・必須チェック通過",
+                mark_done=True,
+                close_issue=True,
+                dry_run=False,
+                root=root,
+                runner=exec_fn,
+            )
+            closed_issues.append(issue_num)
+        except Exception as err:  # noqa: BLE001
+            skipped_issues.append({"number": issue_num, "reason": str(err)})
     return {
         "repo": repo_full,
         "number": number,
         "merged": True,
         "dry_run": False,
         "sha": actual_sha,
+        "closed_issues": closed_issues,
+        "skipped_issues": skipped_issues,
         "report_url": report.get("url", ""),
         "body": report.get("body", ""),
     }
@@ -465,7 +574,9 @@ def main(argv=None):
     parser.add_argument("--attention", default="", help="Optional risk/caveat the owner should know")
     parser.add_argument("--action", default="", help="Optional decision or manual step needed from the owner")
     parser.add_argument("--mark-blocked", action="store_true", help="Post 3-line blocked summary and move card to agent-blocked")
-    parser.add_argument("--mark-done", action="store_true", help="Post completion report, apply agent-done label, clear in-progress/ready, and stop")
+    parser.add_argument("--mark-done", action="store_true", help="Post completion report, apply agent-done label, close Issue, and stop")
+    parser.add_argument("--keep-open", action="store_true", help="With --mark-done, keep the Issue open instead of closing it")
+    parser.add_argument("--closes-issue", action="append", type=int, default=[], help="With --merge-develop, explicitly close linked Issue number(s)")
     parser.add_argument("--why", default="", help="Blocked reason (with --mark-blocked)")
     parser.add_argument("--tried", default="", help="What was tried (with --mark-blocked)")
     parser.add_argument("--ask", default="", help="Owner decision needed (with --mark-blocked)")
@@ -494,6 +605,7 @@ def main(argv=None):
             attention=args.attention,
             action=args.action,
             visuals=args.visual,
+            closes_issues=args.closes_issue,
             dry_run=args.dry_run,
             root=args.root,
         )
@@ -510,6 +622,7 @@ def main(argv=None):
         visuals=args.visual,
         mark_blocked=args.mark_blocked,
         mark_done=args.mark_done,
+        close_issue=not args.keep_open,
         why=args.why,
         tried=args.tried,
         ask=args.ask,

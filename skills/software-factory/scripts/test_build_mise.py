@@ -593,6 +593,78 @@ class BuildMiseTests(unittest.TestCase):
         self.assertEqual(repo_ids, ["demo-app"])
         self.assertEqual(len(registry["standard_labels"]), 11)
 
+    def test_syncs_closed_issues_bidirectionally_between_github_and_factory(self):
+        snapshots = {
+            "demo-app": {
+                "open_prs": [],
+                "open_issues": [
+                    {
+                        "number": 604,
+                        "title": "Reopened by owner on GitHub",
+                        "labels": [{"name": "owner-confirmed"}],
+                        "updatedAt": "2026-12-31T09:50:00Z",
+                        "comments": [
+                            {"author": {"login": "example"}, "authorAssociation": "OWNER", "body": "<!-- factory-work-report -->\n結果: 完了\n検証: OK", "createdAt": "2026-12-31T08:00:00Z"},
+                            {"author": {"login": "example"}, "authorAssociation": "OWNER", "body": "再発したので直して", "createdAt": "2026-12-31T09:50:00Z"},
+                        ],
+                    }
+                ],
+                "merged_prs": [],
+                "closed_issues": [
+                    {
+                        "number": 601,
+                        "title": "Completed by AI and closed",
+                        "labels": [{"name": "agent-done"}],
+                        "closedAt": "2026-12-31T09:00:00Z",
+                        "updatedAt": "2026-12-31T09:00:00Z",
+                        "comments": [{"author": {"login": "example"}, "body": "<!-- factory-work-report -->\n結果: 完了\n検証: OK", "createdAt": "2026-12-31T09:00:00Z"}],
+                    },
+                    {
+                        "number": 602,
+                        "title": "Manually closed on GitHub",
+                        "labels": [{"name": "agent-ready"}],
+                        "closedAt": "2026-12-31T08:30:00Z",
+                        "updatedAt": "2026-12-31T08:30:00Z",
+                        "comments": [],
+                    },
+                    {
+                        "number": 603,
+                        "title": "Closed AI-done issue with new owner reply",
+                        "labels": [{"name": "agent-done"}],
+                        "closedAt": "2026-12-31T08:00:00Z",
+                        "updatedAt": "2026-12-31T09:30:00Z",
+                        "comments": [
+                            {"author": {"login": "example"}, "authorAssociation": "OWNER", "body": "<!-- factory-work-report -->\n結果: 完了\n検証: OK", "createdAt": "2026-12-31T08:00:00Z"},
+                            {"author": {"login": "example"}, "authorAssociation": "OWNER", "body": "ここも追加で直してほしい", "createdAt": "2026-12-31T09:30:00Z"},
+                        ],
+                    },
+                    {
+                        "number": 605,
+                        "title": "Unrelated non-factory closed issue",
+                        "labels": [{"name": "question"}],
+                        "closedAt": "2026-12-31T07:00:00Z",
+                        "updatedAt": "2026-12-31T07:00:00Z",
+                        "comments": [],
+                    },
+                ],
+            }
+        }
+        mise = build_mise.build_factory_mise(SAMPLE_REGISTRY, snapshots, observed_at="2026-12-31T10:00:00Z")
+        by_num = {c["number"]: c for c in mise["cards"]}
+        self.assertEqual(by_num[601]["column"], "done")
+        self.assertTrue(by_num[601]["is_closed"])
+        self.assertEqual(by_num[602]["column"], "confirmed")
+        self.assertEqual(by_num[602]["badge"], "クローズ済")
+        self.assertTrue(by_num[602]["is_closed"])
+        self.assertEqual(by_num[603]["column"], "queued")
+        self.assertTrue(by_num[603]["is_closed"])
+        self.assertEqual(by_num[604]["column"], "queued")
+        self.assertNotIn(605, by_num)
+        self.assertEqual(
+            [(o["priority"], o["action"], o["number"]) for o in mise["orders"]],
+            [(0, "respond_user_comment", 603), (0, "respond_user_comment", 604)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
