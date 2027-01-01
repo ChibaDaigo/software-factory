@@ -20,7 +20,7 @@ CLOSING_ISSUE_RE = re.compile(
     r"(?<![A-Za-z0-9_/-])\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\s*:?\s+#(\d+)\b",
     re.I,
 )
-MAX_FIELD_LEN = 200
+MAX_FIELD_LEN = 400
 MAX_VISUALS = 3
 BLOCKED_REMOVE_LABELS = ("agent-in-progress", "agent-pr-open", "agent-ready")
 DONE_REMOVE_LABELS = ("agent-in-progress", "agent-pr-open", "agent-ready", "agent-blocked", "agent-proposal", "owner-confirmed")
@@ -32,9 +32,20 @@ HTML_EXTS = {".html", ".htm"}
 def _clean_line(raw):
     if not isinstance(raw, str):
         return ""
-    stripped = HTML_COMMENT_RE.sub("", raw)
+    stripped = HTML_COMMENT_RE.sub("", raw).replace("<!--", "").replace("-->", "")
     collapsed = re.sub(r"\s+", " ", stripped).strip()
     return collapsed[:MAX_FIELD_LEN]
+
+
+def _clean_field(raw):
+    if isinstance(raw, (list, tuple)):
+        parts = []
+        for item in raw:
+            cleaned = _clean_line(str(item)) if item is not None else ""
+            if cleaned:
+                parts.append(cleaned)
+        return " / ".join(parts)[:MAX_FIELD_LEN]
+    return _clean_line(raw)
 
 
 def normalize_visual_spec(raw):
@@ -71,9 +82,18 @@ def normalize_visual_spec(raw):
     return {"kind": kind, "label": label, "url": target}
 
 
-def format_work_report(result, verification, attention="", action="", visuals=None):
-    clean_result = _clean_line(result)
-    clean_verification = _clean_line(verification)
+def format_work_report(
+    result,
+    verification,
+    attention="",
+    action="",
+    visuals=None,
+    changes="",
+    rationale="",
+    check_points="",
+):
+    clean_result = _clean_field(result)
+    clean_verification = _clean_field(verification)
     if not clean_result:
         raise ValueError("result は空でない文字列を指定する")
     if not clean_verification:
@@ -81,12 +101,21 @@ def format_work_report(result, verification, attention="", action="", visuals=No
     lines = [
         REPORT_MARKER,
         f"結果: {clean_result}",
-        f"検証: {clean_verification}",
     ]
-    clean_attention = _clean_line(attention)
+    clean_changes = _clean_field(changes)
+    if clean_changes:
+        lines.append(f"変更内容: {clean_changes}")
+    clean_rationale = _clean_field(rationale)
+    if clean_rationale:
+        lines.append(f"判断理由: {clean_rationale}")
+    lines.append(f"検証: {clean_verification}")
+    clean_check_points = _clean_field(check_points)
+    if clean_check_points:
+        lines.append(f"確認ポイント: {clean_check_points}")
+    clean_attention = _clean_field(attention)
     if clean_attention:
         lines.append(f"要確認: {clean_attention}")
-    clean_action = _clean_line(action)
+    clean_action = _clean_field(action)
     if clean_action:
         lines.append(f"次の対応: {clean_action}")
     for raw_v in list(visuals or [])[:MAX_VISUALS]:
@@ -220,6 +249,9 @@ def post_work_report(
     attention="",
     action="",
     visuals=None,
+    changes="",
+    rationale="",
+    check_points="",
     mark_blocked=False,
     mark_done=False,
     close_issue=True,
@@ -251,6 +283,9 @@ def post_work_report(
         body = format_work_report(
             result=result,
             verification=verification,
+            changes=changes,
+            rationale=rationale,
+            check_points=check_points,
             attention=attention,
             action=action,
             visuals=visuals,
@@ -383,6 +418,9 @@ def merge_and_report_develop(
     attention="",
     action="",
     visuals=None,
+    changes="",
+    rationale="",
+    check_points="",
     closes_issues=None,
     dry_run=False,
     root=None,
@@ -405,11 +443,17 @@ def merge_and_report_develop(
     required_checks = list(target.get("thin_ci_checks") or [])
     if not required_checks:
         raise ValueError(f"{repo_id} には thin_ci_checks が未設定のため自動マージできません")
-    confirm_action = action or f"{integ_branch} へ自動マージし完了にしました。問題なければ確認済みへ、追加修正があれば返信してください"
+    confirm_action = action or (
+        f"{integ_branch} へ自動マージして完了にしました。"
+        "変更内容と確認ポイントをご確認のうえ、問題なければ「確認済みにする」へ、追加修正があればこのまま返信でお知らせください。"
+    )
     # Validate report body and visual specs BEFORE calling GitHub merge API
     validated_body = format_work_report(
         result=result,
         verification=verification,
+        changes=changes,
+        rationale=rationale,
+        check_points=check_points,
         attention=attention,
         action=confirm_action,
         visuals=visuals,
@@ -518,6 +562,9 @@ def merge_and_report_develop(
         number=number,
         result=result,
         verification=verification,
+        changes=changes,
+        rationale=rationale,
+        check_points=check_points,
         attention=attention,
         action=confirm_action,
         visuals=visuals,
@@ -539,8 +586,14 @@ def merge_and_report_develop(
             post_work_report(
                 repo_id=repo_id,
                 number=issue_num,
-                result=f"PR #{number} の {integ_branch} 統合に伴い完了・クローズ",
-                verification=f"PR #{number} にて検証・必須チェック通過",
+                result=f"PR #{number} の {integ_branch} 統合により完了・クローズしました。{result}",
+                changes=changes,
+                rationale=rationale,
+                verification=verification or f"PR #{number} にて検証・必須チェック通過",
+                check_points=check_points,
+                attention=attention,
+                action=confirm_action,
+                visuals=visuals,
                 mark_done=True,
                 close_issue=True,
                 dry_run=False,
@@ -570,8 +623,11 @@ def main(argv=None):
     parser.add_argument("--verify-handoff", action="store_true", help="Verify card status and report comment exist before ending a session")
     parser.add_argument("--merge-develop", action="store_true", help="Verify Thin CI & safety guards, squash-merge into integration_branch, and post confirmation report")
     parser.add_argument("--head-sha", default="", help="Expected PR head commit SHA (required with --merge-develop)")
-    parser.add_argument("--result", default="", help="1-line summary of what changed")
-    parser.add_argument("--verification", default="", help="1-line verification outcome")
+    parser.add_argument("--result", default="", help="Clear summary of what was accomplished")
+    parser.add_argument("--changes", action="append", default=[], help="Concrete changes and user-visible impact (repeatable)")
+    parser.add_argument("--rationale", default="", help="Why this approach or design was chosen")
+    parser.add_argument("--verification", default="", help="Verification outcome (tests, nits, review, CI)")
+    parser.add_argument("--check-points", action="append", default=[], help="Where/what the owner should inspect to confirm (repeatable)")
     parser.add_argument("--attention", default="", help="Optional risk/caveat the owner should know")
     parser.add_argument("--action", default="", help="Optional decision or manual step needed from the owner")
     parser.add_argument("--mark-blocked", action="store_true", help="Post 3-line blocked summary and move card to agent-blocked")
@@ -602,7 +658,10 @@ def main(argv=None):
             number=args.number,
             head_sha=args.head_sha,
             result=args.result,
+            changes=args.changes,
+            rationale=args.rationale,
             verification=args.verification,
+            check_points=args.check_points,
             attention=args.attention,
             action=args.action,
             visuals=args.visual,
@@ -617,7 +676,10 @@ def main(argv=None):
         repo_id=args.repo_id,
         number=args.number,
         result=args.result,
+        changes=args.changes,
+        rationale=args.rationale,
         verification=args.verification,
+        check_points=args.check_points,
         attention=args.attention,
         action=args.action,
         visuals=args.visual,

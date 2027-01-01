@@ -60,8 +60,11 @@ BLOCKED_FIELD_RES = {
     "ask": re.compile(r"^\s*(?:[-*]\s*)?(?:判断事項|判断してほしいこと|確認事項|選択肢)\s*[:：]\s*(.+)$", re.M),
 }
 REPORT_FIELDS = (
-    ("結果", re.compile(r"^\s*(?:[-*]\s*)?(?:結果|変更|完了内容)\s*[:：]\s*(.+)$", re.M)),
-    ("検証", re.compile(r"^\s*(?:[-*]\s*)?(?:検証|テスト)\s*[:：]\s*(.+)$", re.M)),
+    ("結果", re.compile(r"^\s*(?:[-*]\s*)?(?:結果|完了内容|要約)\s*[:：]\s*(.+)$", re.M)),
+    ("変更内容", re.compile(r"^\s*(?:[-*]\s*)?(?:変更内容|変更点|主な変更|変更)\s*[:：]\s*(.+)$", re.M)),
+    ("判断理由", re.compile(r"^\s*(?:[-*]\s*)?(?:判断理由|背景・意図|背景|意図|理由)\s*[:：]\s*(.+)$", re.M)),
+    ("検証", re.compile(r"^\s*(?:[-*]\s*)?(?:検証|テスト|検証結果)\s*[:：]\s*(.+)$", re.M)),
+    ("確認ポイント", re.compile(r"^\s*(?:[-*]\s*)?(?:確認ポイント|確認箇所|見どころ)\s*[:：]\s*(.+)$", re.M)),
     ("要確認", re.compile(r"^\s*(?:[-*]\s*)?(?:要確認|注意点|リスク|未確認)\s*[:：]\s*(.+)$", re.M)),
     ("次の対応", re.compile(r"^\s*(?:[-*]\s*)?(?:次の対応|対応依頼|確認依頼|判断事項)\s*[:：]\s*(.+)$", re.M)),
 )
@@ -215,7 +218,7 @@ def _extract_fields(text, spec):
     for label, pattern in spec:
         match = pattern.search(text)
         if match:
-            val = re.sub(r"\s+", " ", match.group(1)).strip()[:160]
+            val = re.sub(r"\s+", " ", match.group(1)).strip()[:400]
             if val:
                 fields.append({"key": label, "value": val})
     return fields

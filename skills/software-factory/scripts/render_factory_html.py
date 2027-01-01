@@ -515,16 +515,17 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       font-size: 11px; font-weight: 700; color: var(--muted);
     }}
     .thread-item {{
-      padding: 7px 9px; border-radius: 9px; font-size: 11.5px;
+      padding: 8px 10px; border-radius: 9px; font-size: 11.5px; line-height: 1.55;
       border: 1px solid var(--border); background: var(--surface-2);
-      display: flex; flex-direction: column; gap: 3px;
+      display: flex; flex-direction: column; gap: 5px;
     }}
     .thread-item.thread-report {{ border-left: 3px solid var(--primary); }}
     .thread-item.thread-blocked {{ background: var(--warning-bg); border-left: 3px solid var(--warning); }}
     .thread-item.thread-user {{ margin-left: 14px; border-left: 3px solid var(--indigo); background: var(--indigo-bg); }}
     .thread-meta {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--muted); }}
-    .thread-field {{ display: flex; gap: 6px; align-items: baseline; }}
-    .thread-key {{ font-weight: 800; color: var(--primary); white-space: nowrap; flex-shrink: 0; }}
+    .thread-field {{ display: flex; gap: 8px; align-items: baseline; word-break: break-word; }}
+    .thread-field > span:last-child {{ min-width: 0; overflow-wrap: anywhere; }}
+    .thread-key {{ font-weight: 800; color: var(--primary); white-space: nowrap; flex-shrink: 0; min-width: 72px; }}
     .thread-item.thread-blocked .thread-key {{ color: var(--warning); }}
     .visual-strip {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; align-items: flex-start; }}
     .visual-card {{
