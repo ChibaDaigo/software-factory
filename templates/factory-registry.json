@@ -65,6 +65,11 @@
       "name": "priority:p3",
       "color": "c2e0c6",
       "description": "低優先・後回し可"
+    },
+    {
+      "name": "boost",
+      "color": "7057ff",
+      "description": "高リスク・難関タスクで Boost (Solve-Verify Loop) を明示適用"
     }
   ],
   "repos": [

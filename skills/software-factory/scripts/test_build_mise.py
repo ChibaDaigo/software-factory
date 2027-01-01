@@ -642,7 +642,7 @@ class BuildMiseTests(unittest.TestCase):
         repo_ids = [r["id"] for r in registry["repos"]]
         self.assertIn("demo-app", repo_ids)
         self.assertEqual(repo_ids, ["demo-app"])
-        self.assertEqual(len(registry["standard_labels"]), 11)
+        self.assertEqual(len(registry["standard_labels"]), 12)
 
     def test_syncs_closed_issues_bidirectionally_between_github_and_factory(self):
         snapshots = {
@@ -838,6 +838,39 @@ class BuildMiseTests(unittest.TestCase):
             [(o["action"], o["number"]) for o in mise["orders"]],
             [("heal_pr", 260), ("implement_issue", 256)],
         )
+
+    def test_should_use_boost_triggers_only_on_high_risk_or_retried_orders(self):
+        self.assertTrue(build_mise.should_use_boost({"title": "Fix authentication bypass"}))
+        self.assertTrue(build_mise.should_use_boost({"title": "Patch SSRF vulnerability"}))
+        self.assertTrue(build_mise.should_use_boost({"title": "DBスキーマの移行手順を追加"}))
+        self.assertFalse(build_mise.should_use_boost({"title": "Display article author bio"}))
+        self.assertFalse(build_mise.should_use_boost({"title": "ドキュメント移行と表現整理"}))
+        snaps = {
+            "demo-app": {
+                "open_prs": [
+                    {
+                        "number": 710,
+                        "title": "fix: #705",
+                        "body": "Closes #705",
+                        "baseRefName": "develop",
+                        "headRefName": "agent/issue-705",
+                        "isDraft": False,
+                        "isCrossRepository": False,
+                        "labels": [{"name": "agent-pr-open"}],
+                        "comments": [],
+                    }
+                ],
+                "open_issues": [
+                    {"number": 703, "title": "Adjust button padding", "labels": [{"name": "agent-ready"}, {"name": "priority:p1"}], "updatedAt": "2027-01-01T01:00:00Z"},
+                    {"number": 705, "title": "Refactor helper", "labels": [{"name": "agent-ready"}, {"name": "boost"}], "updatedAt": "2027-01-01T01:10:00Z"},
+                ],
+                "merged_prs": [],
+            }
+        }
+        mise = build_mise.build_factory_mise(SAMPLE_REGISTRY, snaps, observed_at="2027-01-01T03:00:00Z")
+        by_num = {o["number"]: o["use_boost"] for o in mise["orders"]}
+        self.assertFalse(by_num[703])
+        self.assertTrue(by_num[710])
 
 
 if __name__ == "__main__":

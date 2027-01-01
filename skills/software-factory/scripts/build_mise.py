@@ -72,6 +72,12 @@ BLOCKED_THREAD_FIELDS = (
 )
 PRIORITY_RANKS = {"p0": 0, "p1": 1, "p2": 2, "p3": 3}
 PRIORITY_LABELS = tuple(f"priority:{p}" for p in ("p0", "p1", "p2", "p3"))
+BOOST_TRIGGER_LABELS = {"boost", "security"}
+BOOST_HIGH_RISK_RE = re.compile(
+    r"(?:\b(?:auth(?:enticat\w*|oriz\w*|n|z)?|oauth|stripe|payments?|billing|webhooks?|migrat(?:e|es|ed|ing|ions?)|schemas?|security|cve|vuln(?:erab\w*)?|rls|rbac|(?:en|de)crypt\w*)\b"
+    r"|決済|課金|認証|認可|(?:DB|スキーマ|データ|本番|認証)[^\n]{0,8}移行|マイグレーション|セキュリティ|脆弱性|暗号|権限)",
+    re.I,
+)
 STALLED_BUILDING_MINUTES = 15
 ISO_TS_RE = re.compile(
     r"^(?P<y>\d{4})-(?P<m>0[1-9]|1[0-2])-(?P<d>0[1-9]|[12]\d|3[01])"
@@ -508,6 +514,21 @@ def _build_linked_cards_meta(card, issue_cards_by_num, pr_cards_by_num, repo_ful
             if n in pr_cards_by_num
         ]
     return []
+
+
+def should_use_boost(card):
+    """Return True only for high-risk or retried tasks where Boost SVL justifies extra cost."""
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("item_priority") or "").lower() == "p0":
+        return True
+    if int(card.get("attempts") or 0) >= 1:
+        return True
+    labels = {str(lbl).lower() for lbl in (card.get("labels") or [])}
+    if labels & BOOST_TRIGGER_LABELS or any("cve" in lbl or "vuln" in lbl for lbl in labels):
+        return True
+    title = str(card.get("title") or "")
+    return bool(BOOST_HIGH_RISK_RE.search(title))
 
 
 def extract_head_sha(pr):
@@ -1030,6 +1051,26 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
     orders.sort(key=lambda o: (o["card_priority_rank"], o["priority"], o["number"]))
     for order in orders:
         order.update(order_meta)
+        num = order["number"]
+        is_issue_order = order.get("kind") == "issue" or order.get("action") in ("implement_issue", "resume_stalled_issue")
+        matched_card = (
+            (issue_cards_by_num.get(num) or pr_cards_by_num.get(num))
+            if is_issue_order
+            else (pr_cards_by_num.get(num) or issue_cards_by_num.get(num))
+        )
+        use_boost = should_use_boost(matched_card)
+        if not use_boost and isinstance(matched_card, dict):
+            if matched_card.get("kind") == "pr":
+                use_boost = any(
+                    should_use_boost(issue_cards_by_num.get(n))
+                    for n in (matched_card.get("linked_issues") or [])
+                )
+            elif matched_card.get("kind") == "issue":
+                use_boost = any(
+                    should_use_boost(pr_cards_by_num.get(n))
+                    for n in (matched_card.get("linked_prs") or [])
+                )
+        order["use_boost"] = use_boost
     return {
         "id": repo_cfg["id"],
         "name": repo_cfg["name"],
