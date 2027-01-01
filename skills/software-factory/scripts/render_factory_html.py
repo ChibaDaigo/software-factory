@@ -1382,15 +1382,21 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
         }}
 
         if (!isProdGate) {{
+          const isDecisionProposal = item.kind === "issue"
+            && item.column === "queued"
+            && Array.isArray(item.labels)
+            && item.labels.includes("agent-proposal")
+            && !item.labels.includes("agent-ready")
+            && !item.labels.includes("agent-blocked");
           const handBtn = el("button", "btn primary", "");
           handBtn.type = "button";
           handBtn.appendChild(iconSvg("bolt", 13));
-          handBtn.appendChild(el("span", "", "追加修正を依頼"));
+          handBtn.appendChild(el("span", "", isDecisionProposal ? "方針を返信" : "追加修正を依頼"));
           handBtn.addEventListener("click", async () => {{
             const body = input.value.trim();
-            if (!body) {{ status.textContent = "修正内容を入力してください"; input.focus(); return; }}
+            if (!body) {{ status.textContent = isDecisionProposal ? "決定した方針を入力してください" : "修正内容を入力してください"; input.focus(); return; }}
             handBtn.disabled = true;
-            status.textContent = "作業待ちへ戻しています...";
+            status.textContent = isDecisionProposal ? "方針を送信して作業待ちへ投入中..." : "作業待ちへ戻しています...";
             try {{
               const res = await rpcRequest("tools/call", {{
                 name: "post_comment",
@@ -1402,7 +1408,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
                 input.value = "";
                 playSound("success");
                 celebrateBurst(handBtn);
-                showToast("追加修正を作業待ちへ投入しました", "success");
+                showToast(isDecisionProposal ? "方針を返信して実行キューへ投入しました" : "追加修正を作業待ちへ投入しました", "success");
                 renderAll();
               }}
             }} catch (_) {{ status.textContent = "依頼失敗"; }}
@@ -1616,6 +1622,22 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
 
     const formatThreadTime = (iso) => formatJst(iso, true);
 
+    const buildSummaryBox = (item) => {{
+      const text = (item && item.summary ? String(item.summary) : "").trim();
+      if (!text) return null;
+      const box = el("div", "thread-box");
+      const head = el("div", "thread-head");
+      const title = el("span", "row-left");
+      title.appendChild(iconSvg("issue", 13));
+      title.appendChild(el("span", "", "概要・論点"));
+      head.appendChild(title);
+      box.appendChild(head);
+      const row = el("div", "thread-item thread-report");
+      row.appendChild(el("div", "", text));
+      box.appendChild(row);
+      return box;
+    }};
+
     const buildThreadBox = (item, maxShown = 5) => {{
       const list = Array.isArray(item.thread) ? item.thread : [];
       if (list.length === 0) return null;
@@ -1756,6 +1778,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       }}
 
       if (withReply) {{
+        const summaryBox = buildSummaryBox(item);
+        if (summaryBox) card.appendChild(summaryBox);
         const threadBox = buildThreadBox(item, 3);
         const hasBlockedInThread = Array.isArray(item.thread) && item.thread.slice(-3).some((e) => e.kind === "blocked");
         if (!hasBlockedInThread) {{
@@ -2134,6 +2158,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       closeBtn.addEventListener("click", () => {{ playSound("click"); d.classList.add("hidden"); }});
       top.appendChild(closeBtn);
       d.appendChild(top);
+      const summaryBox = buildSummaryBox(item);
+      if (summaryBox) d.appendChild(summaryBox);
       const threadBox = buildThreadBox(item, 5);
       const hasBlockedInThread = Array.isArray(item.thread) && item.thread.slice(-5).some((e) => e.kind === "blocked");
       if (!hasBlockedInThread) {{

@@ -195,14 +195,65 @@ class BuildMiseTests(unittest.TestCase):
             [(o["card_priority"], o["action"], o["number"]) for o in mise["orders"]],
             [
                 ("p0", "implement_issue", 302),
-                ("p1", "implement_issue", 303),
                 ("p2", "heal_pr", 300),
                 ("p3", "implement_issue", 301),
             ],
         )
         prop_card = next(c for c in mise["cards"] if c["number"] == 303)
         self.assertEqual(prop_card["column"], "queued")
+        self.assertEqual(prop_card["badge"], "提案待ち")
         self.assertEqual(prop_card["item_priority"], "p1")
+
+    def test_decision_proposal_waits_for_owner_reply_then_dispatches_priority_zero(self):
+        base_issue = {
+            "number": 401,
+            "title": "[Proposal] Cloud linter distribution policy",
+            "body": "Option A: preinstalled binary (recommended)\nOption B: allow pypi.org\n<!-- factory-proposal-key:cloud-linter -->",
+            "labels": [{"name": "agent-proposal"}, {"name": "priority:p1"}],
+            "updatedAt": "2026-12-31T08:00:00Z",
+        }
+        auto_adopt_issue = {
+            "number": 402,
+            "title": "[Auto] Add unit tests",
+            "body": "Reversible auto-adopt ticket",
+            "labels": [{"name": "agent-proposal"}, {"name": "agent-ready"}, {"name": "priority:p1"}],
+            "updatedAt": "2026-12-31T08:05:00Z",
+        }
+        mise_before = build_mise.build_factory_mise(
+            SAMPLE_REGISTRY,
+            {"demo-app": {"open_prs": [], "open_issues": [base_issue, auto_adopt_issue], "merged_prs": []}},
+            observed_at="2026-12-31T09:00:00Z",
+        )
+        card401 = next(c for c in mise_before["cards"] if c["number"] == 401)
+        self.assertEqual(card401["column"], "queued")
+        self.assertEqual(card401["badge"], "提案待ち")
+        self.assertIn("Option A: preinstalled binary", card401["summary"])
+        self.assertNotIn("factory-proposal-key", card401["summary"])
+        self.assertEqual(
+            [(o["action"], o["number"]) for o in mise_before["orders"]],
+            [("implement_issue", 402)],
+        )
+
+        replied_issue = {
+            **base_issue,
+            "comments": [
+                {
+                    "author": {"login": "example"},
+                    "authorAssociation": "OWNER",
+                    "body": "Go with Option A",
+                    "createdAt": "2026-12-31T08:30:00Z",
+                }
+            ],
+        }
+        mise_after = build_mise.build_factory_mise(
+            SAMPLE_REGISTRY,
+            {"demo-app": {"open_prs": [], "open_issues": [replied_issue, auto_adopt_issue], "merged_prs": []}},
+            observed_at="2026-12-31T09:00:00Z",
+        )
+        self.assertEqual(
+            [(o["priority"], o["action"], o["number"]) for o in mise_after["orders"]],
+            [(0, "respond_user_comment", 401), (3, "implement_issue", 402)],
+        )
 
     def test_extracts_structured_blocked_summary_and_plain_fallback(self):
         structured = build_mise.extract_blocked_summary([

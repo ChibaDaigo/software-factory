@@ -617,6 +617,11 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
         )
         if col in ("done", "confirmed") and awaiting_ai_reply:
             col, badge, tone = "queued", "追加指示あり", "primary"
+        is_decision_proposal = (
+            "agent-proposal" in labels
+            and "agent-ready" not in labels
+            and "agent-blocked" not in labels
+        )
         card = {
             "kind": "issue",
             "repo_id": repo_cfg["id"],
@@ -625,6 +630,7 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             "id": f"I#{issue['number']}",
             "column": col,
             "title": issue.get("title", ""),
+            "summary": _distill_plain_text(issue.get("body"), max_lines=4, max_chars=360),
             "branch": f"issue -> {repo_cfg.get('integration_branch', 'develop')}",
             "badge": badge,
             "badge_tone": tone,
@@ -671,7 +677,7 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
                 "number": issue["number"],
                 "title": card["title"],
             })
-        elif col == "queued" and card["attempts"] < hard_attempt_cap:
+        elif col == "queued" and not is_decision_proposal and card["attempts"] < hard_attempt_cap:
             ready_issues.append(card)
 
     if active_building_issues == 0 and ready_issues:
