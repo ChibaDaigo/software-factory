@@ -76,10 +76,14 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
         else ""
     )
     issue_bar_html = (
-        '<section id="issue-bar" class="card" style="margin-top:12px;">'
-        '<div class="section-head"><span class="section-title">新規起票</span>'
-        '<span class="muted" id="issue-status"></span></div>'
-        '<div class="stack">'
+        '<section id="issue-bar" class="card" style="margin-bottom:10px;">'
+        '<div class="section-head" style="margin-bottom:8px;">'
+        '<span class="section-title">新規起票</span>'
+        '<div class="row-left">'
+        '<span class="muted" id="issue-status"></span>'
+        '<button class="btn" id="btn-collapse-issue" type="button" aria-expanded="true">折りたたむ</button>'
+        '</div></div>'
+        '<div id="issue-bar-body" class="stack">'
         '<div class="row-left">'
         '<select class="select" id="issue-repo" aria-label="対象リポジトリ"></select>'
         '<select class="select" id="issue-priority" aria-label="優先度">'
@@ -618,6 +622,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
     <section id="panel-usage" class="quick-panel hidden" aria-label="Antigravity モデル残量詳細"></section>
     <section id="panel-gc" class="quick-panel hidden" aria-label="エージェント整理詳細"></section>
     <section id="leak-alert-banner" class="quick-panel hidden" aria-label="報告・セッション漏れ検知"></section>
+    {issue_bar_html}
 
     <!-- View 1: Pipeline Map -->
     <main id="view-map">
@@ -657,7 +662,6 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       </section>
       <section id="detail-drawer" class="card hidden" style="margin-bottom:10px;"></section>
       <section class="kanban-grid" id="kanban-grid"></section>
-      {issue_bar_html}
     </main>
 
     <!-- View 3: Mobile Compact -->
@@ -2487,10 +2491,28 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
         }});
       }}
 
+      const collapseIssueBtn = document.getElementById("btn-collapse-issue");
+      const setIssueComposerOpen = (open) => {{
+        const body = document.getElementById("issue-bar-body");
+        if (body) body.classList.toggle("hidden", !open);
+        if (collapseIssueBtn) {{
+          collapseIssueBtn.textContent = open ? "折りたたむ" : "開く";
+          collapseIssueBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        }}
+      }};
+      if (collapseIssueBtn) {{
+        collapseIssueBtn.addEventListener("click", () => {{
+          playSound("click");
+          const body = document.getElementById("issue-bar-body");
+          setIssueComposerOpen(Boolean(body && body.classList.contains("hidden")));
+        }});
+      }}
+
       const toggleIssueBtn = document.getElementById("btn-toggle-issue");
       if (toggleIssueBtn) {{
         toggleIssueBtn.addEventListener("click", () => {{
           playSound("click");
+          setIssueComposerOpen(true);
           const bar = document.getElementById("issue-bar");
           if (bar) {{
             bar.classList.remove("hidden");

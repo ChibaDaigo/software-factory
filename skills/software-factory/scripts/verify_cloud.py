@@ -5,6 +5,7 @@ import glob
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,26 +56,77 @@ def find_proof_files(workdir, patterns):
 
 NITS_PINNED_SPEC = "git+https://github.com/jkomyno/nits.git@67c94b9f76054375f37b2df8e624a2f4d48ec0cc"
 NPM_DEFAULT_TEST_STUB = 'echo "Error: no test specified" && exit 1'
+IGNORED_SUBDIRS = {
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    "vendor",
+    "docs",
+    "images",
+    "articles",
+    "books",
+    "tmp",
+    "__pycache__",
+}
 
 
-def detect_verify_commands(workdir):
-    """Deterministically detect real runnable verification commands from repository manifests."""
+def _iter_one_level_subdirs(base):
+    if not base.is_dir():
+        return []
+    dirs = []
+    for child in sorted(base.iterdir(), key=lambda p: p.name):
+        if child.name.startswith(".") or child.name in IGNORED_SUBDIRS or child.is_symlink():
+            continue
+        if child.is_dir():
+            dirs.append(child)
+    return dirs
+
+
+def _has_dir_code_manifest(target_dir):
+    return (
+        (target_dir / "checks" / "run.sh").is_file()
+        or (target_dir / "Cargo.toml").is_file()
+        or (target_dir / "package.json").is_file()
+        or (target_dir / "pyproject.toml").is_file()
+        or (target_dir / "pytest.ini").is_file()
+        or any(target_dir.glob("test_*.py"))
+        or ((target_dir / "tests").is_dir() and any((target_dir / "tests").rglob("test_*.py")))
+    )
+
+
+def has_code_manifest(workdir):
+    """Return True if repo root or a safe 1-level child app directory has a recognized code/test manifest."""
     base = Path(workdir).resolve()
+    if _has_dir_code_manifest(base):
+        return True
+    return any(_has_dir_code_manifest(sub) for sub in _iter_one_level_subdirs(base))
+
+
+def _detect_dir_commands(target_dir, rel_prefix=""):
     commands = []
+    quoted_rel = shlex.quote(rel_prefix) if rel_prefix else ""
 
     def _add(cmd):
         if cmd not in commands:
             commands.append(cmd)
 
-    if (base / "checks" / "run.sh").is_file():
-        _add("bash checks/run.sh")
+    if (target_dir / "checks" / "run.sh").is_file():
+        script_path = shlex.quote(f"{rel_prefix}/checks/run.sh") if rel_prefix else "checks/run.sh"
+        _add(f"bash {script_path}")
 
-    if (base / "Cargo.toml").is_file():
-        _add("cargo fmt --check")
-        _add("cargo clippy --all-targets -- -D warnings")
-        _add("cargo test")
+    if (target_dir / "Cargo.toml").is_file():
+        if rel_prefix:
+            manifest = shlex.quote(f"{rel_prefix}/Cargo.toml")
+            _add(f"cargo fmt --manifest-path {manifest} --check")
+            _add(f"cargo clippy --manifest-path {manifest} --all-targets -- -D warnings")
+            _add(f"cargo test --manifest-path {manifest}")
+        else:
+            _add("cargo fmt --check")
+            _add("cargo clippy --all-targets -- -D warnings")
+            _add("cargo test")
 
-    pkg_json = base / "package.json"
+    pkg_json = target_dir / "package.json"
     if pkg_json.is_file():
         try:
             pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
@@ -84,12 +136,12 @@ def detect_verify_commands(workdir):
             raise ValueError(f"package.json の最上位が JSON オブジェクトではありません: {pkg_json}")
         scripts = pkg.get("scripts")
         if isinstance(scripts, dict):
-            if (base / "pnpm-lock.yaml").is_file():
-                runner = "pnpm"
-            elif (base / "yarn.lock").is_file():
-                runner = "yarn"
+            if (target_dir / "pnpm-lock.yaml").is_file():
+                runner = f"pnpm --dir {quoted_rel}" if quoted_rel else "pnpm"
+            elif (target_dir / "yarn.lock").is_file():
+                runner = f"yarn --cwd {quoted_rel}" if quoted_rel else "yarn"
             else:
-                runner = "npm run"
+                runner = f"npm --prefix {quoted_rel} run" if quoted_rel else "npm run"
             for script_name in ("lint", "typecheck", "test", "build"):
                 val = scripts.get(script_name)
                 if not isinstance(val, str) or not val.strip():
@@ -98,8 +150,8 @@ def detect_verify_commands(workdir):
                     continue
                 _add(f"{runner} {script_name}")
 
-    pyproject = base / "pyproject.toml"
-    uses_pytest = (base / "pytest.ini").is_file()
+    pyproject = target_dir / "pyproject.toml"
+    uses_pytest = (target_dir / "pytest.ini").is_file()
     if not uses_pytest and pyproject.is_file():
         try:
             uses_pytest = "[tool.pytest" in pyproject.read_text(encoding="utf-8")
@@ -108,15 +160,28 @@ def detect_verify_commands(workdir):
     has_py_tests = (
         uses_pytest
         or pyproject.is_file()
-        or any(base.glob("test_*.py"))
-        or ((base / "tests").is_dir() and any((base / "tests").rglob("test_*.py")))
+        or any(target_dir.glob("test_*.py"))
+        or ((target_dir / "tests").is_dir() and any((target_dir / "tests").rglob("test_*.py")))
     )
     if has_py_tests:
         if uses_pytest and shutil.which("pytest"):
-            _add("pytest")
+            _add(f"pytest {quoted_rel}" if quoted_rel else "pytest")
         else:
-            _add("python3 -m unittest discover")
+            _add(f"python3 -m unittest discover -s {quoted_rel}" if quoted_rel else "python3 -m unittest discover")
 
+    return commands
+
+
+def detect_verify_commands(workdir):
+    """Deterministically detect runnable verification commands from repo root or 1-level app subdirs."""
+    base = Path(workdir).resolve()
+    commands = _detect_dir_commands(base)
+    if commands or _has_dir_code_manifest(base):
+        return commands
+    for sub in _iter_one_level_subdirs(base):
+        for cmd in _detect_dir_commands(sub, rel_prefix=sub.name):
+            if cmd not in commands:
+                commands.append(cmd)
     return commands
 
 

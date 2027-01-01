@@ -122,7 +122,10 @@ class RenderFactoryHtmlTests(unittest.TestCase):
         self.assertIn("card-color-legend", html)
         self.assertNotIn('+ " UTC"', html)
         self.assertLess(html.index('id="detail-drawer"'), html.index('id="kanban-grid"'))
-        self.assertGreater(html.index('id="issue-bar"'), html.index('id="kanban-grid"'))
+        self.assertLess(html.index('id="issue-bar"'), html.index('id="view-map"'))
+        self.assertIn('<section id="issue-bar" class="card"', html)
+        self.assertIn('<div id="issue-bar-body" class="stack">', html)
+        self.assertIn('id="btn-collapse-issue" type="button" aria-expanded="true"', html)
 
 
 if __name__ == "__main__":

@@ -410,10 +410,11 @@ def _order_repo_meta(repo_cfg):
     integ = repo_cfg.get("integration_branch", "develop")
     prod = repo_cfg.get("production_branch", "main")
     has_thin_ci = bool(repo_cfg.get("thin_ci_checks"))
+    allow_main = repo_cfg.get("allow_automerge_main") is True and integ == prod
     return {
         "integration_branch": integ,
         "production_branch": prod,
-        "can_automerge_integration": bool(integ != prod and has_thin_ci),
+        "can_automerge_integration": bool((integ != prod or allow_main) and has_thin_ci),
         "verify_mode": str(repo_cfg.get("verify_mode") or "explicit"),
     }
 

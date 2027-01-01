@@ -438,7 +438,8 @@ def merge_and_report_develop(
     head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or ""
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or repo_full
 
-    if base_ref == prod_branch:
+    allow_main = target.get("allow_automerge_main") is True and integ_branch == prod_branch
+    if base_ref == prod_branch and not allow_main:
         raise ValueError(f"本番ブランチ（{prod_branch}）への自動マージは禁止です")
     if base_ref != integ_branch:
         raise ValueError(f"統合ブランチ（{integ_branch}）以外の base ({base_ref}) は自動マージ対象外です")
