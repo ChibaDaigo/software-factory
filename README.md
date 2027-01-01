@@ -2,6 +2,65 @@
 
 Zero-server, zero-secret multi-repository autonomous development loop and visual control plane built for Google Antigravity, GitHub (`gh` CLI), and Quint formal verification.
 
+## Architecture Overview (全体像)
+
+All state lives in GitHub (Issues, PRs, labels, comments, and CI check runs). No self-hosted backend, no database, and no extra API tokens or secrets are required.
+
+```mermaid
+flowchart LR
+  subgraph Control["Control Plane (Human + UI)"]
+    UI["Antigravity MCP App / Inline HTML UI\n(Kanban, Pipeline, Issue Composer, 1-Click Confirm)"]
+    AUTO["Cloud Automations\n(Execution Loop / Daily Inspection / Self-Evolve)"]
+  end
+
+  subgraph Hub["Single Source of Truth (GitHub)"]
+    ISS["Issues & Labels\n(agent-ready / agent-proposal / agent-done / owner-confirmed)"]
+    PRS["Pull Requests & Thin CI\n(Closes #N <-> Issue Sync)"]
+  end
+
+  subgraph Loop["Autonomous Cycle (Zero-Server Python Scripts)"]
+    MISE["build_mise.py\nFair Multi-Repo Queue + Issue<->PR Sync"]
+    SYNC["sync_workspaces.py\nClone / Fetch Active Repos"]
+    VER["verify_cloud.py + nits + check_cve.py\nAuto-Detect Tests, AST Diff Gate, OSV/GHSA"]
+    REP["post_work_report.py\nSquash Merge (develop) + Report + Visual Proof"]
+    PROP["auto_propose.py\n5-Source Inspection (Track A Auto / Track B Proposal)"]
+    GC["lifecycle_gc.py\nStalled Recovery + Session Archive/GC"]
+  end
+
+  UI <-->|"gh CLI (Zero Secrets)"| ISS
+  UI <-->|"gh CLI (Zero Secrets)"| PRS
+  AUTO --> MISE
+  ISS <--> MISE
+  PRS <--> MISE
+  MISE --> SYNC --> VER --> REP
+  REP -->|"Auto-Merge (develop) / Mark Done"| PRS
+  REP -->|"Auto-Close / Work Report"| ISS
+  AUTO --> PROP -->|"Track A (agent-ready) / Track B (agent-proposal)"| ISS
+  REP --> GC
+```
+
+### How the 4-Lane Lifecycle & Issue↔PR Sync Work
+
+1. Queued (`作業待ち`): `agent-ready` Issues (including Track A reversible auto-proposals) wait in priority order (`p0` → `p3`) with multi-repo fairness so no single repository starves others. Track B human-decision proposals (`agent-proposal` without `agent-ready`) display their options directly on the board and wait until the owner replies (`方針を返信`), then jump to Priority 0 (`respond_user_comment`).
+2. Building (`作業中`): Open non-draft integration PRs run local full verification (`verify_cloud.py`, `nits diff --gate 0.9`, `check_cve.py` for dependencies) and independent review. Any linked Issue (`Closes #N`, `<!-- factory-linked-issue:N -->`, or `issue-N` branch) syncs automatically to `Building (PR #M 検証中)` and suppresses duplicate `implement_issue` runs. Stalled `agent-in-progress` cards (>15m) are automatically returned to `Queued`.
+3. Done (`完了`): Once required Thin CI checks pass, `post_work_report.py --merge-develop --head-sha <sha>` squash-merges into `develop` (or explicit `allow_automerge_main` repos with CI), closes linked Issues, posts a concise work report (with visual proof when UI changes), and stops the agent immediately. Production promotion PRs (`develop` → `main`) and non-automerge repos stop at `Done` (`本番承認待ち`) for human approval.
+4. Confirmed (`確認済み`): Clicking `確認済みにする` in Factory cascades `owner-confirmed` (and Issue close) across the PR and its `done` linked Issue(s) in one click. Priority updates (`p0`–`p3`) also stay in lockstep across linked pairs.
+
+### Core Components
+
+| Component | Path | Responsibility |
+| --- | --- | --- |
+| Registry | `templates/factory-registry.json` | Target repos, branches, `verify_mode` (`explicit` / `auto`), `thin_ci_checks`, and safety opt-ins |
+| State & Queue | `skills/software-factory/scripts/build_mise.py` | Multi-repo snapshot, fair `cycle_orders`, bidirectional Issue↔PR linking, and column sync |
+| Workspace Sync | `skills/software-factory/scripts/sync_workspaces.py` | Idempotent `gh repo clone` / `git fetch --prune` across active or all registered repos |
+| Verification | `skills/software-factory/scripts/verify_cloud.py` | Manifest auto-detection (root + 1-level subdirs), `nits` AST diff gate, E2E/Bombadil/mutation hooks |
+| Dependency CVE | `skills/software-factory/scripts/check_cve.py` | Fail-closed OSV.dev + GitHub Advisory DB check before merging dependency updates |
+| Report & Merge | `skills/software-factory/scripts/post_work_report.py` | Fail-closed integration squash-merge, concise work report with visuals, `--verify-handoff` gate |
+| Inspection & Propose | `skills/software-factory/scripts/auto_propose.py` | 5-source inspection (`nits`, Dependabot alerts, CI health, hygiene, `backlog.md`) + Track A/B ticketing |
+| Lifecycle GC | `skills/software-factory/scripts/lifecycle_gc.py` | Stalled card recovery (>15m), completed session archiving, and 7-day archive cleanup |
+| Visual UI & MCP App | `skills/software-factory/scripts/render_factory_html.py`, `mcp/factory_server.py` | 4-lane Kanban, animated pipeline, top issue composer, PR↔Issue pair highlight & cascade actions |
+| Formal Spec | `skills/software-factory/formal/factory_lifecycle.qnt` | Quint specification + exhaustive BFS checker (`verify_lifecycle.py`) over 529,072 reachable states |
+
 ## Features
 
 - 4-Lane Autonomous Completion Model: `Queued (作業待ち)` → `Building (作業中)` → `Done (完了)` → `Confirmed (確認済み)`. Agents complete verification, squash-merge eligible `develop` PRs, post a concise work report (with visual proof when UI changes), and stop autonomously without blocking on human confirmation.
