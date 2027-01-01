@@ -14,6 +14,12 @@ sys.dont_write_bytecode = True
 
 ATTEMPT_RE = re.compile(r"<!--\s*outer-loop-attempt:(\d+)\s*-->")
 PARENT_ISSUE_RE = re.compile(r"<!--\s*factory-parent-issue:(\d+)\s*-->")
+LINKED_ISSUE_MARKER_RE = re.compile(r"<!--\s*factory-linked-issue:(\d+)\s*-->")
+CLOSING_ISSUE_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\s*:?\s+#(\d+)\b",
+    re.I,
+)
+BRANCH_ISSUE_RE = re.compile(r"(?:^|[/\-_])issue[-_]?(\d+)(?=$|[/\-_])", re.I)
 REPORT_MARKER = "<!-- factory-work-report -->"
 BLOCKED_MARKER = "<!-- factory-blocked-summary -->"
 AGENT_MANAGED_LABELS = {"agent-in-progress", "agent-pr-open", "agent-blocked"}
@@ -265,6 +271,27 @@ def extract_parent_issue(body):
     return int(match.group(1)) if match else None
 
 
+def extract_linked_issues(pr):
+    """Extract linked same-repo issue numbers from PR body closing keywords, marker, or branch name."""
+    if not isinstance(pr, dict) or pr.get("isCrossRepository"):
+        return []
+    pr_num = pr.get("number")
+    found = set()
+    body = pr.get("body")
+    if isinstance(body, str) and body:
+        no_code = FENCED_CODE_RE.sub("", body)
+        for m in LINKED_ISSUE_MARKER_RE.finditer(no_code):
+            found.add(int(m.group(1)))
+        cleaned = HTML_COMMENT_RE.sub("", no_code)
+        for m in CLOSING_ISSUE_RE.finditer(cleaned):
+            found.add(int(m.group(1)))
+    head_ref = pr.get("headRefName")
+    if isinstance(head_ref, str) and head_ref:
+        for m in BRANCH_ISSUE_RE.finditer(head_ref):
+            found.add(int(m.group(1)))
+    return sorted(n for n in found if n > 0 and n != pr_num)
+
+
 def _is_owner_comment(comment, repo_full_name=""):
     if not isinstance(comment, dict):
         return False
@@ -397,6 +424,92 @@ def classify_open_issue(issue):
     return None, None, None
 
 
+def _sync_linked_issue_card(card, linked_prs, active_prs):
+    """Sync an Issue card's lane/badge from its linked PRs; returns True if duplicate issue orders should be suppressed."""
+    if card.get("awaiting_ai_reply"):
+        return False
+    if card.get("is_closed"):
+        if card["column"] == "done" and all(p["column"] == "confirmed" for p in linked_prs):
+            card["column"] = "confirmed"
+            card["badge"] = "確認済み"
+            card["badge_tone"] = "indigo"
+        return False
+    if card["column"] == "confirmed":
+        return False
+    if active_prs:
+        top_pr = sorted(active_prs, key=lambda p: (p.get("updated_at") or "", p["number"]), reverse=True)[0]
+        card["column"] = "building"
+        card["badge"] = f"PR #{top_pr['number']} 検証中"
+        card["badge_tone"] = "indigo"
+        if top_pr.get("has_agent_report"):
+            card["has_agent_report"] = True
+        return True
+    completed_linked = [
+        p for p in linked_prs
+        if p.get("is_merged") or (p["column"] in ("done", "confirmed") and not p.get("is_draft"))
+    ]
+    if not completed_linked:
+        return False
+    top_done = sorted(completed_linked, key=lambda p: (p.get("updated_at") or "", p["number"]), reverse=True)[0]
+    if all(p["column"] == "confirmed" for p in linked_prs):
+        card["column"] = "confirmed"
+        card["badge"] = "確認済み"
+        card["badge_tone"] = "indigo"
+    else:
+        card["column"] = "done"
+        card["badge"] = f"PR #{top_done['number']} 完了"
+        card["badge_tone"] = "success"
+    if top_done.get("has_agent_report"):
+        card["has_agent_report"] = True
+    return True
+
+
+def _build_linked_cards_meta(card, issue_cards_by_num, pr_cards_by_num, repo_full_name):
+    if card["kind"] == "pr" and card.get("linked_issues"):
+        linked_meta = []
+        for n in card["linked_issues"]:
+            ic = issue_cards_by_num.get(n)
+            if ic:
+                linked_meta.append({
+                    "kind": "issue",
+                    "number": n,
+                    "id": ic["id"],
+                    "column": ic["column"],
+                    "badge": ic["badge"],
+                    "title": ic["title"],
+                    "url": ic.get("url", ""),
+                    "on_board": True,
+                })
+            else:
+                linked_meta.append({
+                    "kind": "issue",
+                    "number": n,
+                    "id": f"I#{n}",
+                    "column": "",
+                    "badge": "",
+                    "title": "",
+                    "url": f"https://github.com/{repo_full_name}/issues/{n}",
+                    "on_board": False,
+                })
+        return linked_meta
+    if card["kind"] == "issue" and card.get("linked_prs"):
+        return [
+            {
+                "kind": "pr",
+                "number": n,
+                "id": pr_cards_by_num[n]["id"],
+                "column": pr_cards_by_num[n]["column"],
+                "badge": pr_cards_by_num[n]["badge"],
+                "title": pr_cards_by_num[n]["title"],
+                "url": pr_cards_by_num[n].get("url", ""),
+                "on_board": True,
+            }
+            for n in card["linked_prs"]
+            if n in pr_cards_by_num
+        ]
+    return []
+
+
 def extract_head_sha(pr):
     if pr.get("headRefOid"):
         return str(pr["headRefOid"])
@@ -493,6 +606,11 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
     active_building_issues = 0
     now_dt = observed_dt or datetime.now(timezone.utc)
 
+    prod_branch = repo_cfg.get("production_branch", "main")
+    integ_branch = repo_cfg.get("integration_branch", "develop")
+    active_building_prs_by_issue = {}
+    all_linked_prs_by_issue = {}
+
     for pr in open_prs:
         col, badge, tone = classify_open_pr(pr, repo_cfg)
         labels = sorted(label_names(pr))
@@ -501,6 +619,8 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
         full_thread, thread_count = extract_thread(pr.get("comments"), max_items=0, repo_full_name=repo_cfg["repo"])
         thread = full_thread[-5:]
         is_fork = bool(pr.get("isCrossRepository"))
+        is_prod_promo = pr.get("baseRefName", "") == prod_branch and prod_branch != integ_branch
+        linked_issues = [] if (is_fork or is_prod_promo) else extract_linked_issues(pr)
         awaiting_ai_reply = (
             (not is_fork)
             and bool(full_thread)
@@ -532,13 +652,21 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             "latest_exchange_at": thread[-1]["at"] if thread else "",
             "parent_issue": None,
             "sub_issues": [],
+            "linked_issues": linked_issues,
+            "linked_prs": [],
+            "linked_cards": [],
             "is_dependabot": is_dependabot_pr(pr),
             "is_fork": is_fork,
+            "is_draft": bool(pr.get("isDraft")),
             "head_sha": extract_head_sha(pr),
             "url": pr.get("url", ""),
             "updated_at": pr.get("updatedAt", ""),
         }
         cards.append(card)
+        for issue_num in linked_issues:
+            all_linked_prs_by_issue.setdefault(issue_num, []).append(card)
+            if col == "building" and not pr.get("isDraft"):
+                active_building_prs_by_issue.setdefault(issue_num, []).append(card)
         if awaiting_ai_reply and "owner-confirmed" not in labels:
             orders.append({
                 "priority": 0,
@@ -646,6 +774,9 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             "latest_exchange_at": thread[-1]["at"] if thread else "",
             "parent_issue": extract_parent_issue(issue.get("body", "")),
             "sub_issues": [],
+            "linked_issues": [],
+            "linked_prs": [],
+            "linked_cards": [],
             "is_dependabot": False,
             "is_fork": False,
             "is_closed": False,
@@ -694,15 +825,15 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
                 "title": picked["title"],
             })
 
-    prod_branch = repo_cfg.get("production_branch", "main")
-    integ_branch = repo_cfg.get("integration_branch", "develop")
     for pr in merged_prs:
         labels = sorted(label_names(pr))
         item_prio, prio_rank = extract_item_priority(labels)
         full_thread, thread_count = extract_thread(pr.get("comments"), max_items=0, repo_full_name=repo_cfg["repo"])
         thread = full_thread[-5:]
         base_ref = pr.get("baseRefName", "")
-        is_confirmed = ("owner-confirmed" in labels) or (base_ref == prod_branch and prod_branch != integ_branch)
+        is_prod_promo = base_ref == prod_branch and prod_branch != integ_branch
+        linked_issues = [] if is_prod_promo else extract_linked_issues(pr)
+        is_confirmed = ("owner-confirmed" in labels) or is_prod_promo
         awaiting_ai_reply = (
             (not is_confirmed)
             and bool(full_thread)
@@ -710,12 +841,12 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             and bool(full_thread[-1].get("is_owner"))
         )
         if is_confirmed:
-            col, badge, tone = "confirmed", ("本番反映済" if base_ref == prod_branch and prod_branch != integ_branch else "確認済み"), "indigo"
+            col, badge, tone = "confirmed", ("本番反映済" if is_prod_promo else "確認済み"), "indigo"
         elif awaiting_ai_reply:
             col, badge, tone = "queued", "追加指示あり", "primary"
         else:
             col, badge, tone = "done", "完了", "success"
-        cards.append({
+        merged_card = {
             "kind": "pr",
             "repo_id": repo_cfg["id"],
             "repo": repo_cfg["repo"],
@@ -737,13 +868,19 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             "latest_exchange_at": thread[-1]["at"] if thread else "",
             "parent_issue": None,
             "sub_issues": [],
+            "linked_issues": linked_issues,
+            "linked_prs": [],
+            "linked_cards": [],
             "is_dependabot": False,
             "is_fork": False,
             "is_merged": True,
             "head_sha": "",
             "url": pr.get("url", ""),
             "updated_at": pr.get("mergedAt", ""),
-        })
+        }
+        cards.append(merged_card)
+        for issue_num in linked_issues:
+            all_linked_prs_by_issue.setdefault(issue_num, []).append(merged_card)
         if awaiting_ai_reply:
             orders.append({
                 "priority": 0,
@@ -809,6 +946,9 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             "latest_exchange_at": thread[-1]["at"] if thread else "",
             "parent_issue": extract_parent_issue(issue.get("body", "")),
             "sub_issues": [],
+            "linked_issues": [],
+            "linked_prs": [],
+            "linked_cards": [],
             "is_dependabot": False,
             "is_fork": False,
             "is_closed": True,
@@ -830,13 +970,50 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
             })
 
     sub_map = {}
+    issue_cards_by_num = {}
+    pr_cards_by_num = {}
     for card in cards:
+        if card["kind"] == "issue":
+            issue_cards_by_num[card["number"]] = card
+        elif card["kind"] == "pr":
+            pr_cards_by_num[card["number"]] = card
         p = card.get("parent_issue")
         if p:
             sub_map.setdefault(p, []).append(card["number"])
+
+    # Bidirectional Issue <-> PR linkage, column sync, and duplicate-order suppression.
+    suppressed_issue_orders = set()
+    for issue_num, card in issue_cards_by_num.items():
+        if issue_num in sub_map:
+            card["sub_issues"] = sorted(sub_map[issue_num])
+        linked_prs = all_linked_prs_by_issue.get(issue_num) or []
+        if not linked_prs:
+            continue
+        card["linked_prs"] = sorted({p["number"] for p in linked_prs})
+        active_prs = active_building_prs_by_issue.get(issue_num) or []
+        if _sync_linked_issue_card(card, linked_prs, active_prs):
+            suppressed_issue_orders.add(issue_num)
+
+    for pr_card in pr_cards_by_num.values():
+        if not pr_card.get("is_merged") or pr_card["column"] != "done" or pr_card.get("awaiting_ai_reply"):
+            continue
+        board_issues = [issue_cards_by_num[n] for n in pr_card.get("linked_issues") or [] if n in issue_cards_by_num]
+        if board_issues and all(ic["column"] == "confirmed" for ic in board_issues):
+            pr_card["column"] = "confirmed"
+            pr_card["badge"] = "確認済み"
+            pr_card["badge_tone"] = "indigo"
+
+    if suppressed_issue_orders:
+        orders = [
+            o for o in orders
+            if not (
+                o.get("action") in ("implement_issue", "resolve_autonomously", "resume_stalled_issue")
+                and o.get("number") in suppressed_issue_orders
+            )
+        ]
+
     for card in cards:
-        if card["kind"] == "issue" and card["number"] in sub_map:
-            card["sub_issues"] = sorted(sub_map[card["number"]])
+        card["linked_cards"] = _build_linked_cards_meta(card, issue_cards_by_num, pr_cards_by_num, repo_cfg["repo"])
 
     counts = {c: 0 for c in ("queued", "building", "done", "confirmed")}
     for card in cards:
@@ -942,7 +1119,7 @@ def run_gh_json(args):
 def fetch_repo_snapshot(repo_full_name, limit=15):
     open_prs = run_gh_json([
         "pr", "list", "--repo", repo_full_name, "--state", "open", "--limit", str(limit),
-        "--json", "number,title,baseRefName,headRefName,commits,labels,isDraft,isCrossRepository,author,comments,updatedAt,url",
+        "--json", "number,title,body,baseRefName,headRefName,commits,labels,isDraft,isCrossRepository,author,comments,updatedAt,url",
     ])
     open_issues = run_gh_json([
         "issue", "list", "--repo", repo_full_name, "--state", "open", "--limit", str(limit),
@@ -950,7 +1127,7 @@ def fetch_repo_snapshot(repo_full_name, limit=15):
     ])
     merged_prs = run_gh_json([
         "pr", "list", "--repo", repo_full_name, "--state", "merged", "--limit", "10",
-        "--json", "number,title,baseRefName,labels,mergedAt,comments,url",
+        "--json", "number,title,body,baseRefName,headRefName,labels,mergedAt,comments,url",
     ])
     closed_issues = run_gh_json([
         "issue", "list", "--repo", repo_full_name, "--state", "closed", "--limit", str(limit),

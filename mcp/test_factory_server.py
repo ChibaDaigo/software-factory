@@ -497,6 +497,50 @@ class FactoryServerTests(unittest.TestCase):
             self.assertFalse(rf["registry_synced"])
             self.assertTrue(any("rebase" in c and "--abort" in c for c in rebase_calls))
 
+    def test_confirm_and_priority_cascade_to_linked_targets_with_validation(self):
+        calls = []
+
+        def ok_runner(argv, **kw):
+            calls.append((argv, kw.get("input")))
+            return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+        res = factory_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_item_label",
+                    "arguments": {
+                        "repo_id": "demo-app",
+                        "kind": "pr",
+                        "number": 260,
+                        "action": "confirm",
+                        "linked_targets": [{"kind": "issue", "number": 255}, {"kind": "pr", "number": 260}],
+                    },
+                },
+            },
+            fetcher=fake_fetcher,
+            issue_runner=ok_runner,
+        )
+        self.assertFalse(res["result"].get("isError", False))
+        self.assertEqual(res["result"]["structuredContent"]["synced_targets"], [{"kind": "issue", "number": 255}])
+
+        bad = factory_server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 92,
+                "method": "tools/call",
+                "params": {
+                    "name": "set_item_priority",
+                    "arguments": {"repo_id": "demo-app", "number": 255, "priority": "p1", "linked_numbers": False},
+                },
+            },
+            fetcher=fake_fetcher,
+            issue_runner=ok_runner,
+        )
+        self.assertTrue(bad["result"]["isError"])
+
 
 if __name__ == "__main__":
     unittest.main()

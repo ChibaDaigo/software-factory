@@ -789,6 +789,56 @@ class BuildMiseTests(unittest.TestCase):
         self.assertEqual(done_main["column"], "done")
         self.assertEqual(done_main["badge"], "本番承認待ち")
 
+    def test_links_issues_and_prs_bidirectionally_and_suppresses_duplicate_orders(self):
+        self.assertEqual(
+            build_mise.extract_linked_issues({"number": 500, "headRefName": "feat/issue-12-issue-34", "body": ""}),
+            [12, 34],
+        )
+        snapshots = {
+            "demo-app": {
+                "open_prs": [
+                    {
+                        "number": 260,
+                        "title": "Fix search pagination",
+                        "body": "Closes #255\n```md\nCloses #999\n```\n",
+                        "baseRefName": "develop",
+                        "headRefName": "agent/issue-255",
+                        "isDraft": False,
+                        "isCrossRepository": False,
+                        "labels": [{"name": "agent-pr-open"}],
+                        "updatedAt": "2027-01-01T02:00:00Z",
+                    },
+                    {
+                        "number": 216,
+                        "title": "Main Release",
+                        "body": "Closes #255",
+                        "baseRefName": "main",
+                        "headRefName": "develop",
+                        "isDraft": False,
+                        "isCrossRepository": False,
+                        "labels": [],
+                        "updatedAt": "2027-01-01T02:10:00Z",
+                    },
+                ],
+                "open_issues": [
+                    {"number": 255, "title": "Search pagination broken", "labels": [{"name": "agent-ready"}], "updatedAt": "2027-01-01T01:00:00Z"},
+                    {"number": 256, "title": "Unlinked ready issue", "labels": [{"name": "agent-ready"}], "updatedAt": "2027-01-01T01:05:00Z"},
+                ],
+                "merged_prs": [],
+                "closed_issues": [],
+            }
+        }
+        mise = build_mise.build_factory_mise(SAMPLE_REGISTRY, snapshots, observed_at="2027-01-01T03:00:00Z")
+        cards = {(c["kind"], c["number"]): c for c in mise["cards"]}
+        self.assertEqual(cards[("pr", 260)]["linked_issues"], [255])
+        self.assertEqual(cards[("pr", 216)]["linked_issues"], [])
+        self.assertEqual(cards[("issue", 255)]["column"], "building")
+        self.assertEqual(cards[("issue", 255)]["badge"], "PR #260 検証中")
+        self.assertEqual(
+            [(o["action"], o["number"]) for o in mise["orders"]],
+            [("heal_pr", 260), ("implement_issue", 256)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

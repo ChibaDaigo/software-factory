@@ -409,6 +409,25 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       display: block; margin-top: 7px;
     }}
     .g-card-btn:active {{ transform: scale(0.99); }}
+    .card-linked-highlight {{
+      border-color: var(--primary) !important;
+      box-shadow: 0 0 0 2px var(--primary-bg), 0 0 0 1px var(--primary) inset;
+    }}
+    .link-pill {{
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+      border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }}
+    .linked-box {{
+      margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+      background: var(--bg); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px;
+    }}
+    .linked-row {{
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 5px 7px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border);
+    }}
     @media (hover: hover) and (pointer: fine) {{
       .tab-btn:hover {{ color: var(--text); }}
       .btn:hover {{ background: var(--surface-hover); border-color: var(--border-strong); }}
@@ -790,6 +809,124 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       return b;
     }};
 
+    const collectLinkedNumbers = (item) => {{
+      const nums = new Set();
+      (Array.isArray(item && item.linked_issues) ? item.linked_issues : []).forEach((n) => {{
+        if (Number.isInteger(n) && n > 0) nums.add(n);
+      }});
+      (Array.isArray(item && item.linked_prs) ? item.linked_prs : []).forEach((n) => {{
+        if (Number.isInteger(n) && n > 0) nums.add(n);
+      }});
+      return Array.from(nums).slice(0, 5);
+    }};
+
+    const collectConfirmLinkedTargets = (item) => {{
+      const list = Array.isArray(item && item.linked_cards) ? item.linked_cards : [];
+      return list
+        .filter((lc) => lc && lc.on_board && (lc.kind === "pr" || lc.kind === "issue") && Number.isInteger(lc.number) && lc.number > 0)
+        .filter((lc) => !(lc.badge && String(lc.badge).includes("本番")))
+        .filter((lc) => lc.column === "done")
+        .slice(0, 5)
+        .map((lc) => ({{ kind: lc.kind, number: lc.number }}));
+    }};
+
+    const collectLinkedCardKeys = (item) => {{
+      const list = Array.isArray(item && item.linked_cards) ? item.linked_cards : [];
+      return list
+        .filter((lc) => lc && lc.on_board && lc.id)
+        .map((lc) => item.repo_id + ":" + lc.id);
+    }};
+
+    let pinnedHighlightKeys = [];
+
+    const highlightLinkedCards = (keys, active) => {{
+      const targetSet = new Set(Array.isArray(keys) ? keys : []);
+      document.querySelectorAll(".g-card-btn[data-card-key]").forEach((node) => {{
+        const match = active && targetSet.has(node.dataset.cardKey);
+        node.classList.toggle("card-linked-highlight", match);
+      }});
+    }};
+
+    const restorePinnedHighlights = () => {{
+      highlightLinkedCards(pinnedHighlightKeys, pinnedHighlightKeys.length > 0);
+    }};
+
+    const buildLinkedPills = (item) => {{
+      const list = Array.isArray(item && item.linked_cards) ? item.linked_cards : [];
+      if (list.length === 0) return [];
+      const pills = [];
+      const first = list[0];
+      const badgeTone = first.column === "done" ? "success" : (first.column === "confirmed" ? "indigo" : (first.column === "building" ? "primary" : "muted"));
+      const pill = el("span", "link-pill");
+      pill.style.borderColor = toneColor(badgeTone);
+      pill.style.color = toneColor(badgeTone);
+      pill.appendChild(iconSvg(first.kind === "pr" ? "pr" : "issue", 11));
+      const label = (first.kind === "pr" ? "PR " + first.id : first.id) + (list.length > 1 ? " +" + (list.length - 1) : "");
+      pill.appendChild(el("span", "", label));
+      pill.title = list.map((x) => (x.kind === "pr" ? "PR " + x.id : x.id) + (x.title ? " " + x.title : "")).join(" / ");
+      pills.push(pill);
+      return pills;
+    }};
+
+    const buildLinkedBox = (item, drawerTargetId) => {{
+      const list = Array.isArray(item && item.linked_cards) ? item.linked_cards : [];
+      if (list.length === 0) return null;
+      const box = el("div", "linked-box");
+      const head = el("div", "thread-head");
+      const title = el("span", "row-left");
+      title.appendChild(iconSvg(item.kind === "pr" ? "issue" : "pr", 13));
+      title.appendChild(el("span", "", "連動する PR / Issue"));
+      head.appendChild(title);
+      box.appendChild(head);
+
+      list.forEach((lc) => {{
+        const row = el("div", "linked-row");
+        const left = el("div", "row-left");
+        const colTone = lc.column === "done" ? "success" : (lc.column === "confirmed" ? "indigo" : (lc.column === "building" ? "primary" : "slate"));
+        left.appendChild(iconSvg(lc.kind === "pr" ? "pr" : "issue", 13));
+        left.appendChild(el("span", "pill tone-" + colTone, lc.kind === "pr" ? "PR " + lc.id : lc.id));
+        if (lc.badge) left.appendChild(el("span", "pill tone-" + colTone, friendlyBadge(lc.badge)));
+        if (lc.title) left.appendChild(el("span", "muted", lc.title));
+        row.appendChild(left);
+
+        const actions = el("div", "row-left");
+        const matched = lc.on_board
+          ? (state.cards || []).find((c) => c.repo_id === item.repo_id && c.kind === lc.kind && c.number === lc.number)
+          : null;
+        if (matched) {{
+          const jumpBtn = el("button", "btn", "開く");
+          jumpBtn.type = "button";
+          jumpBtn.addEventListener("click", (ev) => {{
+            ev.stopPropagation();
+            playSound("open");
+            if (!drawerTargetId && activeTab === "map") {{
+              activeTab = "kanban";
+              renderTabs();
+            }}
+            const targetDrawerId = drawerTargetId || (activeTab === "mobile" ? "mobile-drawer" : "detail-drawer");
+            openDrawer(matched, targetDrawerId);
+            const drawerNode = document.getElementById(targetDrawerId);
+            if (drawerNode && drawerNode.scrollIntoView) {{
+              drawerNode.scrollIntoView({{ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "nearest" }});
+            }}
+          }});
+          actions.appendChild(jumpBtn);
+        }}
+        if (isSafeExternalUrl(lc.url)) {{
+          const extBtn = el("button", "btn", "GitHub");
+          extBtn.type = "button";
+          extBtn.addEventListener("click", (ev) => {{
+            ev.stopPropagation();
+            openExternal(lc.url);
+          }});
+          actions.appendChild(extBtn);
+        }}
+        row.appendChild(actions);
+        box.appendChild(row);
+      }});
+      return box;
+    }};
+
     const buildPriorityPicker = (item) => {{
       const bar = el("div", "row-left");
       bar.style.marginTop = "6px";
@@ -809,16 +946,18 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             b.disabled = true;
             status.textContent = "更新中...";
             try {{
+              const linkedNums = collectLinkedNumbers(item);
               const res = await rpcRequest("tools/call", {{
                 name: "set_item_priority",
-                arguments: {{ repo_id: item.repo_id, number: item.number, priority: code }}
+                arguments: {{ repo_id: item.repo_id, number: item.number, priority: code, linked_numbers: linkedNums }}
               }});
               if (res && res.isError) {{ status.textContent = extractErrorText(res, "変更失敗"); return; }}
               if (res && res.structuredContent && res.structuredContent.mise) {{
                 state = res.structuredContent.mise;
                 playSound("success");
                 celebrateBurst(b);
-                showToast("優先度を「" + prioLabel(code) + "」へ変更", "success");
+                const syncedCnt = (res.structuredContent.synced_numbers || []).length;
+                showToast(syncedCnt > 0 ? ("優先度を「" + prioLabel(code) + "」へ変更（連動 " + syncedCnt + " 件同期）") : ("優先度を「" + prioLabel(code) + "」へ変更"), "success");
                 renderAll();
               }}
             }} catch (_) {{ status.textContent = "変更失敗"; }}
@@ -1309,16 +1448,21 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             confirmBtn.disabled = true;
             status.textContent = "確認済みへ移動中...";
             try {{
+              const linkedTargets = collectConfirmLinkedTargets(item);
               const res = await rpcRequest("tools/call", {{
                 name: "update_item_label",
-                arguments: {{ repo_id: item.repo_id, kind: item.kind, number: item.number, action: "confirm" }}
+                arguments: {{ repo_id: item.repo_id, kind: item.kind, number: item.number, action: "confirm", linked_targets: linkedTargets }}
               }});
               if (res && res.isError) {{ status.textContent = extractErrorText(res, "更新失敗"); return; }}
               if (res && res.structuredContent && res.structuredContent.mise) {{
                 state = res.structuredContent.mise;
                 playSound("success");
                 celebrateBurst(confirmBtn);
-                showToast(item.kind === "issue" ? "確認済みにして Issue をクローズしました" : "確認済みへ移動しました", "success");
+                const syncedCnt = (res.structuredContent.synced_targets || []).length;
+                const msg = syncedCnt > 0
+                  ? ("確認済みへ移動し連動 " + syncedCnt + " 件も同期しました")
+                  : (item.kind === "issue" ? "確認済みにして Issue をクローズしました" : "確認済みへ移動しました");
+                showToast(msg, "success");
                 renderAll();
               }}
             }} catch (_) {{ status.textContent = "更新失敗"; }}
@@ -1760,6 +1904,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       left.appendChild(el("span", toneCls(prioTone(item.item_priority)), prioLabel(item.item_priority)));
       if (style.tag && style.tag !== "確認待ち") left.appendChild(el("span", toneCls(style.tone), style.tag));
       left.appendChild(makeIdLink(item, true));
+      buildLinkedPills(item).forEach((p) => left.appendChild(p));
       if (item.parent_issue) left.appendChild(el("span", "pill tone-indigo", "親 #" + item.parent_issue));
       if (item.awaiting_ai_reply) left.appendChild(el("span", "pill tone-primary", "AI応答待ち"));
       top.appendChild(left);
@@ -1778,6 +1923,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       }}
 
       if (withReply) {{
+        const linkedBox = buildLinkedBox(item);
+        if (linkedBox) card.appendChild(linkedBox);
         const summaryBox = buildSummaryBox(item);
         if (summaryBox) card.appendChild(summaryBox);
         const threadBox = buildThreadBox(item, 3);
@@ -2052,6 +2199,9 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
           list.forEach((item) => {{
             const btn = el("button", "g-card g-card-btn");
             btn.type = "button";
+            const cardKey = item.repo_id + ":" + item.id;
+            const linkedKeys = collectLinkedCardKeys(item);
+            btn.dataset.cardKey = cardKey;
             const style = resolveCardStyle(item);
             applyCardTone(btn, style.tone);
             const top = el("div", "row");
@@ -2064,6 +2214,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             if (col.id !== "confirmed") left.appendChild(el("span", toneCls(prioTone(item.item_priority)), prioLabel(item.item_priority)));
             if (style.tag && style.tag !== col.label) left.appendChild(el("span", toneCls(style.tone), style.tag));
             if (item.parent_issue) left.appendChild(el("span", "pill tone-indigo", "親 #" + item.parent_issue));
+            buildLinkedPills(item).forEach((p) => left.appendChild(p));
             left.appendChild(el("span", "muted", item.repo_id + " " + item.id));
             top.appendChild(left);
             const bl = friendlyBadge(item.badge);
@@ -2072,6 +2223,10 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             const titleEl = el("div", "item-title", item.title);
             titleEl.style.marginTop = "5px";
             btn.appendChild(titleEl);
+            if (linkedKeys.length > 0) {{
+              btn.addEventListener("mouseenter", () => highlightLinkedCards([cardKey, ...linkedKeys], true));
+              btn.addEventListener("mouseleave", () => restorePinnedHighlights());
+            }}
             btn.addEventListener("click", () => {{
               playSound(item.column === "needs_you" ? "alert" : "open");
               openDrawer(item);
@@ -2088,6 +2243,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
         }}
         grid.appendChild(colEl);
       }});
+      restorePinnedHighlights();
     }};
 
     const renderMobile = () => {{
@@ -2155,9 +2311,16 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       top.appendChild(left);
       const closeBtn = el("button", "btn icon-only", "✕");
       closeBtn.type = "button";
-      closeBtn.addEventListener("click", () => {{ playSound("click"); d.classList.add("hidden"); }});
+      closeBtn.addEventListener("click", () => {{
+        playSound("click");
+        d.classList.add("hidden");
+        pinnedHighlightKeys = [];
+        restorePinnedHighlights();
+      }});
       top.appendChild(closeBtn);
       d.appendChild(top);
+      const linkedBox = buildLinkedBox(item, targetId || "detail-drawer");
+      if (linkedBox) d.appendChild(linkedBox);
       const summaryBox = buildSummaryBox(item);
       if (summaryBox) d.appendChild(summaryBox);
       const threadBox = buildThreadBox(item, 5);
@@ -2169,6 +2332,9 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       if (threadBox) d.appendChild(threadBox);
       if (item.column !== "confirmed") d.appendChild(buildPriorityPicker(item));
       d.appendChild(buildReplyControls(item));
+      const linkedKeysForDrawer = collectLinkedCardKeys(item);
+      pinnedHighlightKeys = linkedKeysForDrawer.length > 0 ? [item.repo_id + ":" + item.id, ...linkedKeysForDrawer] : [];
+      restorePinnedHighlights();
     }};
 
     const renderTabs = () => {{
@@ -2232,6 +2398,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
           const node = document.getElementById(id);
           if (node) node.classList.add("hidden");
         }});
+        pinnedHighlightKeys = [];
+        restorePinnedHighlights();
       }}
     }});
 

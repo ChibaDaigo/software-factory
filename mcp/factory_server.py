@@ -9,7 +9,7 @@ import urllib.parse
 
 sys.dont_write_bytecode = True
 
-ROOT = Path(os.environ.get("SOFTWARE_FACTORY_ROOT") or os.environ.get("AGENT_UTILS_ROOT") or Path(__file__).resolve().parents[1]).resolve()
+ROOT = Path(os.environ.get("AGENT_UTILS_ROOT") or Path(__file__).resolve().parents[1]).resolve()
 FACTORY_SCRIPTS = ROOT / "skills" / "software-factory" / "scripts"
 if str(FACTORY_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(FACTORY_SCRIPTS))
@@ -21,7 +21,7 @@ import onboard_repo  # noqa: E402
 import render_factory_html  # noqa: E402
 
 APP_URI = "ui://software-factory/app.html"
-SERVER_INFO = {"name": "software-factory", "version": "1.5.0"}
+SERVER_INFO = {"name": "agent-utils-factory", "version": "1.5.0"}
 PROTOCOL_VERSION = "2025-03-26"
 VALID_LABEL_ACTIONS = {"unblock", "ready", "block", "confirm", "reopen", "close"}
 
@@ -134,7 +134,7 @@ def list_tools():
         {
             "name": "set_item_priority",
             "title": "Set Card Priority (P0-P3)",
-            "description": "App-only tool to set priority:p0..p3 label on a PR or Issue so higher-priority items execute first.",
+            "description": "App-only tool to set priority:p0..p3 label on a PR or Issue (and optionally its linked PR/Issue numbers) so higher-priority items execute first.",
             "inputSchema": {
                 "type": "object",
                 "required": ["repo_id", "number", "priority"],
@@ -142,6 +142,11 @@ def list_tools():
                     "repo_id": {"type": "string"},
                     "number": {"type": "integer", "minimum": 1},
                     "priority": {"type": "string", "enum": ["p0", "p1", "p2", "p3"]},
+                    "linked_numbers": {
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": {"type": "integer", "minimum": 1},
+                    },
                 },
             },
             "_meta": {"ui": {"visibility": ["app"]}},
@@ -167,7 +172,7 @@ def list_tools():
         {
             "name": "update_item_label",
             "title": "Update Factory State Label",
-            "description": "App-only tool to toggle Factory workflow labels and sync GitHub Issue open/closed state (confirm / close / reopen / ready / unblock / block) in a registered Factory repo.",
+            "description": "App-only tool to toggle Factory workflow labels and sync GitHub Issue open/closed state (confirm / close / reopen / ready / unblock / block) in a registered Factory repo, optionally cascading confirm to linked PRs/Issues.",
             "inputSchema": {
                 "type": "object",
                 "required": ["repo_id", "number", "action"],
@@ -176,6 +181,18 @@ def list_tools():
                     "kind": {"type": "string", "enum": ["pr", "issue"]},
                     "number": {"type": "integer", "minimum": 1},
                     "action": {"type": "string", "enum": ["confirm", "close", "reopen", "unblock", "ready", "block"]},
+                    "linked_targets": {
+                        "type": "array",
+                        "maxItems": 5,
+                        "items": {
+                            "type": "object",
+                            "required": ["kind", "number"],
+                            "properties": {
+                                "kind": {"type": "string", "enum": ["pr", "issue"]},
+                                "number": {"type": "integer", "minimum": 1},
+                            },
+                        },
+                    },
                 },
             },
             "_meta": {"ui": {"visibility": ["app"]}},
@@ -259,7 +276,7 @@ def ensure_standard_labels(repo_full_name, labels, exec_fn):
             if patch_proc.returncode == 0:
                 continue
             raise RuntimeError(f"標準ラベル更新失敗 ({name}): {(patch_proc.stderr or '').strip()}")
-        raise RuntimeError(f"標準ラベル初期化失敗 ({name}): {(proc.stderr or '').strip()}")
+        raise RuntimeError(f"標準ラベル初期化失敗 ({name}): {err_text.strip()}")
 
 
 def assert_is_issue(repo_full_name, number, exec_fn):
@@ -565,18 +582,64 @@ def create_issue_in_registered_repo(repo_id, title, body="", priority="p2", root
     return {"repo": target["repo"], "url": url, "issue_number": number, "priority": prio}
 
 
-def set_priority_in_registered_repo(repo_id, number, priority, root=None, runner=None):
+MAX_LINKED_CASCADE = 5
+
+
+def _normalize_linked_numbers(raw, self_num):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("linked_numbers は整数の配列を指定する")
+    out = []
+    seen = {self_num}
+    for item in raw:
+        num = validate_item_number(item)
+        if num in seen:
+            continue
+        seen.add(num)
+        out.append(num)
+        if len(out) >= MAX_LINKED_CASCADE:
+            break
+    return out
+
+
+def _normalize_linked_targets(raw, self_num):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("linked_targets は {kind, number} の配列を指定する")
+    out = []
+    seen = {self_num}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError("linked_targets の要素はオブジェクトを指定する")
+        kind = entry.get("kind")
+        if kind not in ("pr", "issue"):
+            raise ValueError("linked_targets.kind は pr または issue を指定する")
+        num = validate_item_number(entry.get("number"))
+        if num in seen:
+            continue
+        seen.add(num)
+        out.append({"kind": kind, "number": num})
+        if len(out) >= MAX_LINKED_CASCADE:
+            break
+    return out
+
+
+def set_priority_in_registered_repo(repo_id, number, priority, linked_numbers=None, root=None, runner=None):
     item_num = validate_item_number(number)
     prio = str(priority or "").lower()
     if prio not in build_mise.PRIORITY_RANKS:
         raise ValueError(f"priority は p0〜p3 を指定する: {priority}")
+    synced_nums = _normalize_linked_numbers(linked_numbers, item_num)
     target = resolve_registered_repo(repo_id, root=root)
     exec_fn = runner or subprocess.run
-    for other in ("p0", "p1", "p2", "p3"):
-        if other != prio:
-            remove_label_if_present(target["repo"], item_num, f"priority:{other}", exec_fn)
-    add_label(target["repo"], item_num, f"priority:{prio}", exec_fn)
-    return {"repo": target["repo"], "number": item_num, "priority": prio}
+    for target_num in [item_num, *synced_nums]:
+        for other in ("p0", "p1", "p2", "p3"):
+            if other != prio:
+                remove_label_if_present(target["repo"], target_num, f"priority:{other}", exec_fn)
+        add_label(target["repo"], target_num, f"priority:{prio}", exec_fn)
+    return {"repo": target["repo"], "number": item_num, "priority": prio, "synced_numbers": synced_nums}
 
 
 def remove_label_if_present(repo_full_name, number, label_name, exec_fn):
@@ -643,15 +706,17 @@ def post_comment_in_registered_repo(repo_id, number, body, unblock=False, kind=N
     return {"repo": target["repo"], "number": item_num, "unblocked": bool(unblock), "handed_label": handed_label}
 
 
-def update_label_in_registered_repo(repo_id, number, action, kind=None, root=None, runner=None):
+def update_label_in_registered_repo(repo_id, number, action, kind=None, linked_targets=None, root=None, runner=None):
     item_num = validate_item_number(number)
     if action not in VALID_LABEL_ACTIONS:
         raise ValueError(f"未対応の action です: {action}")
     if kind is not None and kind not in ("pr", "issue"):
         raise ValueError("kind は pr または issue を指定する")
+    cascade_targets = _normalize_linked_targets(linked_targets, item_num) if action == "confirm" else []
     target = resolve_registered_repo(repo_id, root=root)
     exec_fn = runner or subprocess.run
     issue_state = None
+    synced_targets = []
     if action == "unblock":
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
     elif action == "ready":
@@ -666,6 +731,14 @@ def update_label_in_registered_repo(repo_id, number, action, kind=None, root=Non
         remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
         add_label(target["repo"], item_num, "owner-confirmed", exec_fn)
+        for linked in cascade_targets:
+            lnum = linked["number"]
+            if linked["kind"] == "issue":
+                set_issue_state(target["repo"], lnum, "closed", exec_fn, state_reason="completed")
+            remove_label_if_present(target["repo"], lnum, "agent-done", exec_fn)
+            remove_label_if_present(target["repo"], lnum, "agent-blocked", exec_fn)
+            add_label(target["repo"], lnum, "owner-confirmed", exec_fn)
+            synced_targets.append(linked)
     elif action == "close":
         if kind != "issue":
             raise ValueError("close は Issue のみ対象です")
@@ -684,7 +757,13 @@ def update_label_in_registered_repo(repo_id, number, action, kind=None, root=Non
         remove_label_if_present(target["repo"], item_num, "agent-done", exec_fn)
         remove_label_if_present(target["repo"], item_num, "agent-blocked", exec_fn)
         add_label(target["repo"], item_num, "agent-ready", exec_fn)
-    return {"repo": target["repo"], "number": item_num, "action": action, "issue_state": issue_state}
+    return {
+        "repo": target["repo"],
+        "number": item_num,
+        "action": action,
+        "issue_state": issue_state,
+        "synced_targets": synced_targets,
+    }
 
 
 def handle_message(msg, fetcher=None, issue_runner=None, root=None):
@@ -848,6 +927,7 @@ def handle_message(msg, fetcher=None, issue_runner=None, root=None):
                     arguments.get("repo_id"),
                     arguments.get("number"),
                     arguments.get("priority"),
+                    linked_numbers=arguments.get("linked_numbers"),
                     root=root,
                     runner=issue_runner,
                 )
@@ -886,6 +966,7 @@ def handle_message(msg, fetcher=None, issue_runner=None, root=None):
                     arguments.get("number"),
                     arguments.get("action"),
                     kind=arguments.get("kind"),
+                    linked_targets=arguments.get("linked_targets"),
                     root=root,
                     runner=issue_runner,
                 )
