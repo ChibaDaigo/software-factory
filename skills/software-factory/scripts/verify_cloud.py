@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 def resolve_root(override=None):
     if override:
         return Path(override).resolve()
-    env_root = (os.environ.get("SOFTWARE_FACTORY_ROOT") or os.environ.get("AGENT_UTILS_ROOT"))
+    env_root = os.environ.get("AGENT_UTILS_ROOT")
     if env_root:
         return Path(env_root).resolve()
     return Path(__file__).resolve().parents[3]
@@ -54,6 +54,70 @@ def find_proof_files(workdir, patterns):
 
 
 NITS_PINNED_SPEC = "git+https://github.com/jkomyno/nits.git@67c94b9f76054375f37b2df8e624a2f4d48ec0cc"
+NPM_DEFAULT_TEST_STUB = 'echo "Error: no test specified" && exit 1'
+
+
+def detect_verify_commands(workdir):
+    """Deterministically detect real runnable verification commands from repository manifests."""
+    base = Path(workdir).resolve()
+    commands = []
+
+    def _add(cmd):
+        if cmd not in commands:
+            commands.append(cmd)
+
+    if (base / "checks" / "run.sh").is_file():
+        _add("bash checks/run.sh")
+
+    if (base / "Cargo.toml").is_file():
+        _add("cargo fmt --check")
+        _add("cargo clippy --all-targets -- -D warnings")
+        _add("cargo test")
+
+    pkg_json = base / "package.json"
+    if pkg_json.is_file():
+        try:
+            pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as err:
+            raise ValueError(f"package.json の読込・解析に失敗しました ({pkg_json}): {err}") from err
+        if not isinstance(pkg, dict):
+            raise ValueError(f"package.json の最上位が JSON オブジェクトではありません: {pkg_json}")
+        scripts = pkg.get("scripts")
+        if isinstance(scripts, dict):
+            if (base / "pnpm-lock.yaml").is_file():
+                runner = "pnpm"
+            elif (base / "yarn.lock").is_file():
+                runner = "yarn"
+            else:
+                runner = "npm run"
+            for script_name in ("lint", "typecheck", "test", "build"):
+                val = scripts.get(script_name)
+                if not isinstance(val, str) or not val.strip():
+                    continue
+                if script_name == "test" and val.strip() == NPM_DEFAULT_TEST_STUB:
+                    continue
+                _add(f"{runner} {script_name}")
+
+    pyproject = base / "pyproject.toml"
+    uses_pytest = (base / "pytest.ini").is_file()
+    if not uses_pytest and pyproject.is_file():
+        try:
+            uses_pytest = "[tool.pytest" in pyproject.read_text(encoding="utf-8")
+        except OSError:
+            uses_pytest = False
+    has_py_tests = (
+        uses_pytest
+        or pyproject.is_file()
+        or any(base.glob("test_*.py"))
+        or ((base / "tests").is_dir() and any((base / "tests").rglob("test_*.py")))
+    )
+    if has_py_tests:
+        if uses_pytest and shutil.which("pytest"):
+            _add("pytest")
+        else:
+            _add("python3 -m unittest discover")
+
+    return commands
 
 
 def resolve_nits_argv(which_fn=None):
@@ -195,7 +259,7 @@ def run_verification(workdir, commands, proof_globs=None, timeout_seconds=600, f
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run registered verification commands for a Factory repo.")
-    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--root", help="agent-utils root override")
     parser.add_argument("--registry", help="Custom factory-registry.json path")
     parser.add_argument("--repo-id", help="Registered repo id from factory-registry.json")
     parser.add_argument("--workdir", required=True, help="Target repository working directory")
@@ -204,6 +268,7 @@ def main(argv=None):
     parser.add_argument("--include-bombadil", action="store_true", help="Also run bombadil_commands property-based browser exploration")
     parser.add_argument("--include-mutation", action="store_true", help="Also run scoped mutation_commands (e.g. stryker-js on auth/billing)")
     parser.add_argument("--skip-nits", action="store_true", help="Skip local AST diff hygiene review via jkomyno/nits")
+    parser.add_argument("--auto-detect", action="store_true", help="Auto-detect verification commands from repo manifests")
     parser.add_argument("--nits-base", help="Override git base ref for nits diff")
     parser.add_argument("--continue-on-error", action="store_true", help="Run all commands even after a failure")
     parser.add_argument("--timeout", type=int, default=600, help="Per-command timeout seconds")
@@ -212,8 +277,21 @@ def main(argv=None):
 
     if not args.repo_id:
         raise SystemExit("--repo-id を指定する")
+    if not Path(args.workdir).is_dir():
+        raise SystemExit(f"workdir が存在しません: {args.workdir}")
     cfg = load_repo_config(resolve_root(args.root), args.repo_id, args.registry)
-    commands = list(cfg.get("verify_commands", []))
+    explicit_commands = list(cfg.get("verify_commands", []))
+    use_auto = bool(args.auto_detect) or (cfg.get("verify_mode") == "auto" and not explicit_commands)
+    verify_mode = "auto" if use_auto else "explicit"
+    detected_commands = None
+    if use_auto:
+        try:
+            detected_commands = detect_verify_commands(args.workdir)
+        except ValueError as err:
+            raise SystemExit(str(err)) from err
+        commands = list(detected_commands)
+    else:
+        commands = explicit_commands
     if args.include_ui:
         commands.extend(cfg.get("ui_verify_commands", []))
     if args.include_e2e_proof:
@@ -230,6 +308,9 @@ def main(argv=None):
         timeout_seconds=args.timeout,
         fail_fast=not args.continue_on_error,
     )
+    report["verify_mode"] = verify_mode
+    if detected_commands is not None:
+        report["detected_commands"] = detected_commands
     nits_cfg = cfg.get("nits_review") or {}
     if not args.skip_nits and nits_cfg.get("enabled"):
         nits_result = run_nits_diff(

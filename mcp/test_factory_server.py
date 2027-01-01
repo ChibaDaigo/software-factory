@@ -455,6 +455,48 @@ class FactoryServerTests(unittest.TestCase):
             )
             self.assertTrue(missing["result"]["isError"])
 
+    def test_sync_registry_to_git_commits_only_registry_and_handles_rebase_conflict(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            reg_path = root / "templates" / "factory-registry.json"
+            reg_path.parent.mkdir(parents=True)
+            reg_path.write_text("{}\n", encoding="utf-8")
+
+            calls = []
+
+            def clean_runner(argv, **kwargs):
+                calls.append(argv)
+                joined = " ".join(argv)
+                if "rev-parse --abbrev-ref HEAD" in joined:
+                    return subprocess.CompletedProcess(argv, 0, stdout="main\n", stderr="")
+                if "diff --cached --name-only" in joined:
+                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            ok = factory_server.sync_registry_to_git(root, reg_path, "example/docs-repo", runner=clean_runner)
+            self.assertTrue(ok["registry_synced"])
+            self.assertTrue(any("push" in c and "origin" in c and "main" in c for c in calls))
+
+            rebase_calls = []
+
+            def rebase_fail_runner(argv, **kw):
+                rebase_calls.append(argv)
+                joined = " ".join(argv)
+                if "rev-parse --abbrev-ref HEAD" in joined:
+                    return subprocess.CompletedProcess(argv, 0, stdout="main\n", stderr="")
+                if "diff --cached --name-only" in joined:
+                    return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+                if "pull" in argv and "--rebase" in argv:
+                    return subprocess.CompletedProcess(argv, 1, stdout="", stderr="CONFLICT")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            rf = factory_server.sync_registry_to_git(root, reg_path, "example/docs-repo", runner=rebase_fail_runner)
+            self.assertFalse(rf["registry_synced"])
+            self.assertTrue(any("rebase" in c and "--abort" in c for c in rebase_calls))
+
 
 if __name__ == "__main__":
     unittest.main()

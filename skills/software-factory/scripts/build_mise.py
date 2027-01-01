@@ -362,6 +362,8 @@ def classify_open_pr(pr, repo_cfg):
     if "owner-confirmed" in labels:
         return "confirmed", "確認済み", "indigo"
     if "agent-done" in labels:
+        if base_ref == prod_branch:
+            return "done", "本番承認待ち", "warning"
         return "done", "完了", "success"
     if pr.get("isDraft"):
         return "building", "Draft", "slate"
@@ -404,9 +406,87 @@ def extract_head_sha(pr):
     return ""
 
 
+def _order_repo_meta(repo_cfg):
+    integ = repo_cfg.get("integration_branch", "develop")
+    prod = repo_cfg.get("production_branch", "main")
+    has_thin_ci = bool(repo_cfg.get("thin_ci_checks"))
+    return {
+        "integration_branch": integ,
+        "production_branch": prod,
+        "can_automerge_integration": bool(integ != prod and has_thin_ci),
+        "verify_mode": str(repo_cfg.get("verify_mode") or "explicit"),
+    }
+
+
+def select_cycle_orders(all_orders, max_items=5):
+    """Select up to max_items orders across all active repos without single-repo starvation.
+
+    Ordering rules:
+      1. Urgent p0 orders always go first (round-robin across repos so no p0 repo is starved).
+      2. Next, every remaining active repo gets its single highest-priority order so new/smaller
+         repos are never starved by a larger repo's backlog.
+      3. Remaining slots up to max_items are filled in strict global priority order.
+    """
+    limit = max(0, int(max_items or 0))
+    if limit == 0 or not all_orders:
+        return []
+
+    selected = []
+    picked_idx = set()
+
+    def _pick_round_robin(indices):
+        buckets = {}
+        repo_order = []
+        for idx in indices:
+            rid = all_orders[idx].get("repo_id", "")
+            if rid not in buckets:
+                buckets[rid] = []
+                repo_order.append(rid)
+            buckets[rid].append(idx)
+        while len(selected) < limit:
+            progressed = False
+            for rid in repo_order:
+                if len(selected) >= limit:
+                    break
+                if buckets[rid]:
+                    idx = buckets[rid].pop(0)
+                    picked_idx.add(idx)
+                    selected.append(all_orders[idx])
+                    progressed = True
+            if not progressed:
+                break
+
+    p0_indices = [i for i, o in enumerate(all_orders) if int(o.get("card_priority_rank", 2)) == 0]
+    if p0_indices:
+        _pick_round_robin(p0_indices)
+
+    represented_repos = {o.get("repo_id", "") for o in selected}
+    for idx, order in enumerate(all_orders):
+        if len(selected) >= limit:
+            break
+        if idx in picked_idx:
+            continue
+        rid = order.get("repo_id", "")
+        if rid not in represented_repos:
+            represented_repos.add(rid)
+            picked_idx.add(idx)
+            selected.append(order)
+
+    for idx, order in enumerate(all_orders):
+        if len(selected) >= limit:
+            break
+        if idx in picked_idx:
+            continue
+        picked_idx.add(idx)
+        selected.append(order)
+
+    return selected
+
+
 def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=None, closed_issues=None):
     cards = []
     orders = []
+    order_meta = _order_repo_meta(repo_cfg)
     max_attempts = int(repo_cfg.get("max_attempts", 2))
     hard_attempt_cap = max_attempts + 2
     active_building_issues = 0
@@ -764,6 +844,8 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
     )
     cards.sort(key=lambda c: 1 if c["column"] == "confirmed" else 0)
     orders.sort(key=lambda o: (o["card_priority_rank"], o["priority"], o["number"]))
+    for order in orders:
+        order.update(order_meta)
     return {
         "id": repo_cfg["id"],
         "name": repo_cfg["name"],
@@ -779,12 +861,14 @@ def build_repo_mise(repo_cfg, open_prs, open_issues, merged_prs, observed_dt=Non
     }
 
 
-def build_factory_mise(registry, repo_snapshots, observed_at=None):
+def build_factory_mise(registry, repo_snapshots, observed_at=None, cycle_limit=None, repo_errors=None):
     repos_out = []
     all_cards = []
     all_orders = []
     observed_str = observed_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     observed_dt = _parse_iso_utc(observed_str) or datetime.now(timezone.utc)
+    default_limit = int((registry.get("max_items_per_cycle") or {}).get("hourly", 5))
+    effective_limit = default_limit if cycle_limit is None else max(1, int(cycle_limit))
     for cfg in registry.get("repos", []):
         snap = repo_snapshots.get(cfg["id"])
         if snap is None:
@@ -832,7 +916,9 @@ def build_factory_mise(registry, repo_snapshots, observed_at=None):
         "observed_at": observed_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "totals": totals,
         "audit": {"missing_reports": missing_reports},
+        "repo_errors": list(repo_errors or []),
         "repos": repos_out,
+        "cycle_orders": select_cycle_orders(all_orders, max_items=effective_limit),
         "orders": all_orders,
         "cards": all_cards,
     }
@@ -906,6 +992,7 @@ def main(argv=None):
     parser.add_argument("--root", help="agent-utils root override")
     parser.add_argument("--registry", help="Custom factory-registry.json path")
     parser.add_argument("--repo-id", help="Filter to a single registered repo id")
+    parser.add_argument("--cycle-limit", type=int, help="Max items to include in fair multi-repo cycle_orders (default from registry)")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     parser.add_argument("--output", help="Write mise JSON to path")
     parser.add_argument("--init-labels", metavar="OWNER/REPO", help="Create the 4 standard Factory labels on a GitHub repo")
@@ -920,12 +1007,20 @@ def main(argv=None):
         return 0
 
     snapshots = {}
-    for cfg in registry.get("repos", []):
-        if args.repo_id and cfg["id"] != args.repo_id:
-            continue
-        snapshots[cfg["id"]] = fetch_repo_snapshot(cfg["repo"])
+    repo_errors = []
+    targets = [cfg for cfg in registry.get("repos", []) if not args.repo_id or cfg["id"] == args.repo_id]
+    for cfg in targets:
+        try:
+            snapshots[cfg["id"]] = fetch_repo_snapshot(cfg["repo"])
+        except Exception as err:  # noqa: BLE001
+            repo_errors.append({"repo_id": cfg["id"], "repo": cfg["repo"], "error": str(err)})
 
-    mise = build_factory_mise(registry, snapshots)
+    mise = build_factory_mise(
+        registry,
+        snapshots,
+        cycle_limit=args.cycle_limit,
+        repo_errors=repo_errors,
+    )
     serialized = json.dumps(mise, ensure_ascii=False, indent=2)
     if args.output:
         out_path = Path(args.output)
@@ -933,7 +1028,7 @@ def main(argv=None):
         out_path.write_text(serialized + "\n", encoding="utf-8")
     if args.json or not args.output:
         print(serialized)
-    return 0
+    return 1 if (targets and not snapshots) else 0
 
 
 if __name__ == "__main__":

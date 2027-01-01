@@ -665,6 +665,79 @@ class BuildMiseTests(unittest.TestCase):
             [(0, "respond_user_comment", 603), (0, "respond_user_comment", 604)],
         )
 
+    def test_select_cycle_orders_prevents_single_repo_starvation_while_keeping_p0_first(self):
+        registry = {
+            "schema_version": 1,
+            "max_items_per_cycle": {"hourly": 5},
+            "repos": [
+                {
+                    "id": "demo-app",
+                    "name": "Demo App",
+                    "repo": "example/demo-app",
+                    "integration_branch": "develop",
+                    "production_branch": "main",
+                    "thin_ci_checks": ["Lint / Typecheck"],
+                    "max_attempts": 2,
+                },
+                {
+                    "id": "docs-repo",
+                    "name": "Docs Repo",
+                    "repo": "example/docs-repo",
+                    "integration_branch": "main",
+                    "production_branch": "main",
+                    "thin_ci_checks": [],
+                    "verify_mode": "auto",
+                    "max_attempts": 2,
+                },
+                {
+                    "id": "next-app",
+                    "name": "Next App",
+                    "repo": "example/next-app",
+                    "integration_branch": "develop",
+                    "production_branch": "main",
+                    "thin_ci_checks": [],
+                    "verify_mode": "auto",
+                    "max_attempts": 2,
+                },
+            ],
+        }
+        snapshots = {
+            "demo-app": {
+                "open_prs": [
+                    {"number": 260, "title": "PR1", "baseRefName": "develop", "headRefName": "a1", "isDraft": False, "isCrossRepository": False, "labels": [{"name": "priority:p1"}]},
+                    {"number": 261, "title": "PR2", "baseRefName": "develop", "headRefName": "a2", "isDraft": False, "isCrossRepository": False, "labels": [{"name": "priority:p1"}]},
+                    {"number": 262, "title": "PR3", "baseRefName": "develop", "headRefName": "a3", "isDraft": False, "isCrossRepository": False, "labels": [{"name": "priority:p1"}]},
+                ],
+                "open_issues": [],
+                "merged_prs": [],
+            },
+            "docs-repo": {
+                "open_prs": [
+                    {"number": 9, "title": "Done main PR", "baseRefName": "main", "headRefName": "feat/a", "isDraft": False, "isCrossRepository": False, "labels": [{"name": "agent-done"}]},
+                ],
+                "open_issues": [
+                    {"number": 5, "title": "Docs improvement", "labels": [{"name": "agent-ready"}, {"name": "priority:p2"}], "updatedAt": "2026-12-31T08:00:00Z"},
+                ],
+                "merged_prs": [],
+            },
+            "next-app": {
+                "open_prs": [],
+                "open_issues": [
+                    {"number": 1, "title": "Normal task", "labels": [{"name": "agent-ready"}, {"name": "priority:p2"}], "updatedAt": "2026-12-31T08:00:00Z"},
+                    {"number": 2, "title": "Urgent blocker", "labels": [{"name": "agent-ready"}, {"name": "priority:p0"}], "updatedAt": "2026-12-31T09:00:00Z"},
+                ],
+                "merged_prs": [],
+            },
+        }
+        mise = build_mise.build_factory_mise(registry, snapshots, observed_at="2026-12-31T10:00:00Z")
+        cycle = mise["cycle_orders"]
+        self.assertEqual(len(cycle), 5)
+        self.assertEqual((cycle[0]["repo_id"], cycle[0]["number"]), ("next-app", 2))
+        self.assertEqual({o["repo_id"] for o in cycle}, {"demo-app", "docs-repo", "next-app"})
+        done_main = next(c for c in mise["cards"] if c["repo_id"] == "docs-repo" and c["number"] == 9)
+        self.assertEqual(done_main["column"], "done")
+        self.assertEqual(done_main["badge"], "本番承認待ち")
+
 
 if __name__ == "__main__":
     unittest.main()

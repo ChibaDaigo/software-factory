@@ -162,7 +162,7 @@ def render_markdown(summary):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build a 1-page Weekly Software Factory Summary.")
-    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--root", help="agent-utils root override")
     parser.add_argument("--registry", help="Custom factory-registry.json path")
     parser.add_argument("--days", type=int, default=7, help="Lookback window in days (default: 7)")
     parser.add_argument("--json", action="store_true", help="Output JSON instead of Markdown")
@@ -171,8 +171,15 @@ def main(argv=None):
 
     root = build_mise.resolve_root(args.root)
     registry = build_mise.load_registry(root, args.registry)
-    snapshots = {cfg["id"]: fetch_weekly_snapshot(cfg["repo"]) for cfg in registry.get("repos", [])}
+    snapshots = {}
+    repo_errors = []
+    for cfg in registry.get("repos", []):
+        try:
+            snapshots[cfg["id"]] = fetch_weekly_snapshot(cfg["repo"])
+        except Exception as err:  # noqa: BLE001
+            repo_errors.append({"repo_id": cfg["id"], "repo": cfg["repo"], "error": str(err)})
     summary = build_weekly_summary(registry, snapshots, days=args.days)
+    summary["repo_errors"] = repo_errors
 
     rendered = json.dumps(summary, ensure_ascii=False, indent=2) + "\n" if args.json else render_markdown(summary)
     if args.output:
@@ -181,7 +188,7 @@ def main(argv=None):
         out.write_text(rendered, encoding="utf-8")
     else:
         sys.stdout.write(rendered)
-    return 0
+    return 1 if (registry.get("repos") and not snapshots) else 0
 
 
 if __name__ == "__main__":

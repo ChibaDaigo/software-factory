@@ -26,6 +26,16 @@ class OnboardRepoTests(unittest.TestCase):
         self.assertTrue(entry["automerge_dependabot"]["enabled"])
         self.assertEqual(entry["nits_review"]["base_ref"], "origin/develop")
 
+        auto_entry = onboard_repo.build_repo_entry(
+            repo_id="auto-app",
+            name="Auto App",
+            repo="example/auto-app",
+            stack="auto",
+        )
+        self.assertEqual(auto_entry["verify_mode"], "auto")
+        self.assertEqual(auto_entry["verify_commands"], [])
+        self.assertEqual(auto_entry["thin_ci_checks"], [])
+
         with self.assertRaises(ValueError):
             onboard_repo.build_repo_entry("Bad_ID!", "Bad", "example/bad")
         with self.assertRaises(ValueError):

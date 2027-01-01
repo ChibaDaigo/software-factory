@@ -593,7 +593,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
         <button class="btn" id="btn-load-repos" type="button" title="GitHub リポジトリ一覧を取得">一覧読込</button>
         <input class="input" id="connect-repo-input" placeholder="owner/repo または GitHub URL" style="flex:1 1 200px; max-width:280px;" />
         <select class="select" id="connect-repo-stack" aria-label="技術スタック">
-          <option value="node-pnpm" selected>Node / pnpm</option>
+          <option value="auto" selected>自動検出（推奨）</option>
+          <option value="node-pnpm">Node / pnpm</option>
           <option value="rust">Rust</option>
           <option value="python">Python</option>
           <option value="custom">Custom</option>
@@ -604,7 +605,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       <div id="pane-proj-create" class="row-left hidden">
         <input class="input" id="new-project-name" placeholder="新規プロジェクト名（例: orbit-app）" style="flex:1 1 200px; max-width:260px;" />
         <select class="select" id="new-project-stack" aria-label="技術スタック">
-          <option value="node-pnpm" selected>Node / pnpm</option>
+          <option value="auto" selected>自動検出（推奨）</option>
+          <option value="node-pnpm">Node / pnpm</option>
           <option value="rust">Rust</option>
           <option value="python">Python</option>
           <option value="custom">Custom</option>
@@ -1906,7 +1908,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       oTitle.appendChild(oIb);
       oTitle.appendChild(el("span", "", "次の実行キュー"));
       oHead.appendChild(oTitle);
-      const orders = state.orders || [];
+      const orders = (state.cycle_orders && state.cycle_orders.length ? state.cycle_orders : state.orders) || [];
       oBox.appendChild(oHead);
 
       if (orders.length === 0) {{
@@ -2081,7 +2083,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       ti.appendChild(el("span", "", "次の実行キュー"));
       h.appendChild(ti);
       ordersBox.appendChild(h);
-      const orders = state.orders || [];
+      const orders = (state.cycle_orders && state.cycle_orders.length ? state.cycle_orders : state.orders) || [];
       if (orders.length === 0) {{
         ordersBox.appendChild(el("div", "muted", "待機キューなし"));
       }} else {{
@@ -2323,7 +2325,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       const btn = document.getElementById("btn-connect-repo");
       const rawRepo = (repoInput.value || "").trim();
       if (!rawRepo) {{ statusEl.textContent = "owner/repo または URL を入力してください"; return; }}
-      const stack = stackSel ? stackSel.value : "node-pnpm";
+      const stack = stackSel ? stackSel.value : "auto";
       const integrationBranch = branchInput ? branchInput.value.trim() : "";
 
       if (IS_MCP_APP) {{
@@ -2341,7 +2343,8 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             availReposLoaded = false;
             playSound("success");
             celebrateBurst(btn);
-            const msg = "接続完了 " + (res.structuredContent.repo || rawRepo) + " (" + (res.structuredContent.integration_branch || "") + ")";
+            const syncSuffix = res.structuredContent.sync_note ? " / " + res.structuredContent.sync_note : "";
+            const msg = "接続完了 " + (res.structuredContent.repo || rawRepo) + " (" + (res.structuredContent.integration_branch || "") + ")" + syncSuffix;
             showToast(msg, "success");
             statusEl.textContent = msg;
             renderAll();
@@ -2372,7 +2375,7 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
       const btn = document.getElementById("btn-create-project");
       const rawName = (nameInput.value || "").trim();
       if (!rawName) {{ statusEl.textContent = "プロジェクト名を入力してください"; return; }}
-      const stack = stackSel ? stackSel.value : "node-pnpm";
+      const stack = stackSel ? stackSel.value : "auto";
 
       if (IS_MCP_APP) {{
         btn.disabled = true;
@@ -2385,7 +2388,10 @@ def render_html(mise, mode="generative-ui", default_tab="auto"):
             nameInput.value = "";
             playSound("success");
             celebrateBurst(btn);
-            statusEl.textContent = "追加完了 " + (res.structuredContent.repo || rawName);
+            const syncSuffix = res.structuredContent.sync_note ? " / " + res.structuredContent.sync_note : "";
+            const msg = "追加完了 " + (res.structuredContent.repo || rawName) + syncSuffix;
+            showToast(msg, "success");
+            statusEl.textContent = msg;
             renderAll();
           }}
         }} catch (_) {{ statusEl.textContent = "追加失敗"; }}

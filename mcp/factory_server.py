@@ -74,7 +74,7 @@ def list_tools():
                 "required": ["name"],
                 "properties": {
                     "name": {"type": "string", "description": "Project display name (ASCII letters/digits used for repo slug)"},
-                    "stack": {"type": "string", "enum": ["node-pnpm", "rust", "python", "custom"]},
+                    "stack": {"type": "string", "enum": ["auto", "node-pnpm", "rust", "python", "custom"]},
                 },
             },
             "_meta": {"ui": {"visibility": ["app"]}},
@@ -96,7 +96,7 @@ def list_tools():
                 "properties": {
                     "repo": {"type": "string", "description": "Existing GitHub repository (owner/repo, GitHub URL, or short name)"},
                     "name": {"type": "string", "description": "Optional display name"},
-                    "stack": {"type": "string", "enum": ["node-pnpm", "rust", "python", "custom"]},
+                    "stack": {"type": "string", "enum": ["auto", "node-pnpm", "rust", "python", "custom"]},
                     "integration_branch": {"type": "string", "description": "Optional integration branch (empty = auto-detect develop or default branch)"},
                 },
             },
@@ -299,8 +299,63 @@ def set_issue_state(repo_full_name, number, state, exec_fn, state_reason=None):
         raise RuntimeError(f"Issue 状態更新失敗 (#{number} -> {state}): {(proc.stderr or '').strip()}")
 
 
-def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
-    """Create a private GitHub repo + develop branch + 4 labels and register in factory-registry.json."""
+def sync_registry_to_git(base, registry_path, repo_full_name, runner=None):
+    """Best-effort safe commit+push of ONLY templates/factory-registry.json on main so Cloud Automations see it."""
+    base_dir = Path(base).resolve()
+    reg_file = Path(registry_path).resolve()
+    if not (base_dir / ".git").exists():
+        return {"registry_synced": False, "sync_note": "git リポジトリ外のためローカル更新のみ"}
+    try:
+        rel_path = reg_file.relative_to(base_dir).as_posix()
+    except ValueError:
+        return {"registry_synced": False, "sync_note": "レジストリがリポジトリ外のためローカル更新のみ"}
+    exec_fn = runner or subprocess.run
+    git_env = None if runner is not None else {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    def _run_git(argv, timeout=30):
+        kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "timeout": timeout}
+        if git_env is not None:
+            kwargs["env"] = git_env
+        return exec_fn(argv, **kwargs)
+
+    try:
+        branch_proc = _run_git(["git", "-C", str(base_dir), "rev-parse", "--abbrev-ref", "HEAD"], timeout=15)
+        if branch_proc.returncode != 0 or (branch_proc.stdout or "").strip() != "main":
+            return {"registry_synced": False, "sync_note": "main ブランチ以外のため手動 push が必要"}
+
+        staged_proc = _run_git(["git", "-C", str(base_dir), "diff", "--cached", "--name-only"], timeout=15)
+        if staged_proc.returncode != 0:
+            return {"registry_synced": False, "sync_note": "git インデックス確認失敗のため手動 push が必要"}
+        other_staged = [ln.strip() for ln in (staged_proc.stdout or "").splitlines() if ln.strip() and ln.strip() != rel_path]
+        if other_staged:
+            return {"registry_synced": False, "sync_note": "他のステージ済み変更があるため手動 push が必要"}
+
+        add_proc = _run_git(["git", "-C", str(base_dir), "add", "--", rel_path], timeout=15)
+        if add_proc.returncode != 0:
+            return {"registry_synced": False, "sync_note": f"git add 失敗: {(add_proc.stderr or '').strip()}"}
+
+        commit_msg = f"Factoryレジストリへ{repo_full_name}を登録する"
+        commit_proc = _run_git(["git", "-C", str(base_dir), "commit", "-m", commit_msg, "--", rel_path], timeout=30)
+        if commit_proc.returncode != 0:
+            _run_git(["git", "-C", str(base_dir), "reset", "HEAD", "--", rel_path], timeout=15)
+            return {"registry_synced": False, "sync_note": f"git commit 失敗: {(commit_proc.stderr or commit_proc.stdout or '').strip()}"}
+
+        pull_proc = _run_git(["git", "-C", str(base_dir), "pull", "--rebase", "origin", "main"], timeout=60)
+        if pull_proc.returncode != 0:
+            _run_git(["git", "-C", str(base_dir), "rebase", "--abort"], timeout=15)
+            return {"registry_synced": False, "sync_note": f"origin/main 取り込み失敗（ローカルはコミット済）: {(pull_proc.stderr or '').strip()}"}
+
+        push_proc = _run_git(["git", "-C", str(base_dir), "push", "origin", "main"], timeout=120)
+        if push_proc.returncode != 0:
+            return {"registry_synced": False, "sync_note": f"git push 失敗（ローカルはコミット済）: {(push_proc.stderr or push_proc.stdout or '').strip()}"}
+    except (subprocess.TimeoutExpired, OSError) as err:
+        return {"registry_synced": False, "sync_note": f"git 同期中断（手動 push で反映可能）: {err}"}
+
+    return {"registry_synced": True, "sync_note": "origin/main へ同期済み（次回クラウド定期実行から自動反映）"}
+
+
+def create_project_from_name(name, stack="auto", root=None, runner=None, sync_remote=True):
+    """Create a private GitHub repo + develop branch + standard labels and register in factory-registry.json."""
     base = Path(root).resolve() if root else ROOT
     registry_path = base / "templates" / "factory-registry.json"
     registry = build_mise.load_registry(base, registry_path=registry_path)
@@ -325,7 +380,7 @@ def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
         repo_id=slug,
         name=display_name,
         repo=full_repo,
-        stack=stack or "node-pnpm",
+        stack=stack or "auto",
         cadence="hourly",
         integration_branch="develop",
         production_branch="main",
@@ -344,7 +399,18 @@ def create_project_from_name(name, stack="node-pnpm", root=None, runner=None):
     ensure_standard_labels(full_repo, registry.get("standard_labels") or [], exec_fn)
 
     onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
-    return {"id": slug, "name": display_name, "repo": full_repo, "url": f"https://github.com/{full_repo}"}
+    sync_info = (
+        sync_registry_to_git(base, registry_path, full_repo, runner=exec_fn)
+        if sync_remote
+        else {"registry_synced": False, "sync_note": ""}
+    )
+    return {
+        "id": slug,
+        "name": display_name,
+        "repo": full_repo,
+        "url": f"https://github.com/{full_repo}",
+        **sync_info,
+    }
 
 
 def list_available_github_repos(root=None, runner=None):
@@ -380,7 +446,7 @@ def list_available_github_repos(root=None, runner=None):
     return available
 
 
-def connect_existing_repo(repo, name="", stack="node-pnpm", integration_branch="", root=None, runner=None):
+def connect_existing_repo(repo, name="", stack="auto", integration_branch="", root=None, runner=None, sync_remote=True):
     """Verify an existing GitHub repo, ensure standard Factory labels, and register in factory-registry.json."""
     base = Path(root).resolve() if root else ROOT
     registry_path = base / "templates" / "factory-registry.json"
@@ -431,7 +497,7 @@ def connect_existing_repo(repo, name="", stack="node-pnpm", integration_branch="
         repo_id=slug,
         name=display_name,
         repo=canonical_repo,
-        stack=stack or "node-pnpm",
+        stack=stack or "auto",
         cadence="hourly",
         integration_branch=info["integration_branch"],
         production_branch=info["production_branch"],
@@ -441,6 +507,11 @@ def connect_existing_repo(repo, name="", stack="node-pnpm", integration_branch="
     ensure_standard_labels(canonical_repo, registry.get("standard_labels") or [], exec_fn)
 
     onboard_repo.register_repo_in_registry(registry_path, entry, update=False, dry_run=False)
+    sync_info = (
+        sync_registry_to_git(base, registry_path, canonical_repo, runner=exec_fn)
+        if sync_remote
+        else {"registry_synced": False, "sync_note": ""}
+    )
     return {
         "id": slug,
         "name": display_name,
@@ -448,6 +519,7 @@ def connect_existing_repo(repo, name="", stack="node-pnpm", integration_branch="
         "integration_branch": info["integration_branch"],
         "production_branch": info["production_branch"],
         "url": f"https://github.com/{canonical_repo}",
+        **sync_info,
     }
 
 
@@ -696,7 +768,7 @@ def handle_message(msg, fetcher=None, issue_runner=None, root=None):
             if name == "create_project":
                 created_proj = create_project_from_name(
                     arguments.get("name"),
-                    stack=arguments.get("stack") or "node-pnpm",
+                    stack=arguments.get("stack") or "auto",
                     root=root,
                     runner=issue_runner,
                 )
@@ -723,7 +795,7 @@ def handle_message(msg, fetcher=None, issue_runner=None, root=None):
                 connected = connect_existing_repo(
                     arguments.get("repo"),
                     name=arguments.get("name") or "",
-                    stack=arguments.get("stack") or "node-pnpm",
+                    stack=arguments.get("stack") or "auto",
                     integration_branch=arguments.get("integration_branch") or "",
                     root=root,
                     runner=issue_runner,

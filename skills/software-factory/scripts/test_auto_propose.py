@@ -128,6 +128,33 @@ class AutoProposeTests(unittest.TestCase):
         self.assertIn("agent-ready", calls[0])
         self.assertIn("priority:p1", calls[0])
 
+    def test_scan_all_registered_repos_validates_ids_and_isolates_errors(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "repos"
+            (ws / "demo-app").mkdir(parents=True)
+            (ws / "docs-repo").mkdir(parents=True)
+            registry = {
+                "repos": [
+                    {"id": "../escape", "repo": "example/escape"},
+                    {"id": "demo-app", "repo": "example/demo-app"},
+                    {"id": "docs-repo", "repo": "example/docs-repo"},
+                    {"id": "next-app", "repo": "example/next-app"},
+                ]
+            }
+
+            res = auto_propose.run_multi_repo_propose(
+                registry,
+                ws,
+                apply_changes=False,
+                scanner=lambda _: [],
+                issues_fetcher=lambda r: (_ for _ in ()).throw(RuntimeError("api fail")) if r == "example/demo-app" else [],
+            )
+            self.assertEqual([r["repo_id"] for r in res["repos"]], ["docs-repo"])
+            self.assertEqual(res["skipped_missing_workdir"], ["next-app"])
+            self.assertEqual({e["repo_id"] for e in res["errors"]}, {"../escape", "demo-app"})
+
 
 if __name__ == "__main__":
     unittest.main()

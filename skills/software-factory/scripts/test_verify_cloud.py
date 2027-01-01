@@ -162,6 +162,80 @@ class VerifyCloudTests(unittest.TestCase):
             self.assertEqual(saved["steps_executed"], 2)
             self.assertEqual(saved["steps"][1]["stdout_tail"], "mutation-ok")
 
+    def test_auto_detect_verify_commands_handles_empty_stub_node_rust_and_python_repos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "README.md").write_text("# New Repo\n", encoding="utf-8")
+            self.assertEqual(verify_cloud.detect_verify_commands(root), [])
+
+            (root / "package.json").write_text(
+                json.dumps({
+                    "name": "docs-repo",
+                    "scripts": {"test": 'echo "Error: no test specified" && exit 1'},
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(verify_cloud.detect_verify_commands(root), [])
+
+            (root / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+            (root / "package.json").write_text(
+                json.dumps({
+                    "name": "app",
+                    "scripts": {"lint": "biome ci .", "typecheck": "tsc --noEmit", "test": "vitest run"},
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                verify_cloud.detect_verify_commands(root),
+                ["pnpm lint", "pnpm typecheck", "pnpm test"],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text('[package]\nname = "ext"\n', encoding="utf-8")
+            self.assertEqual(
+                verify_cloud.detect_verify_commands(root),
+                ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_sample.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                verify_cloud.detect_verify_commands(root),
+                ["python3 -m unittest discover"],
+            )
+            registry = root / "reg.json"
+            registry.write_text(json.dumps({
+                "repos": [{
+                    "id": "py-auto",
+                    "repo": "example/py-auto",
+                    "verify_mode": "auto",
+                    "verify_commands": [],
+                }]
+            }), encoding="utf-8")
+            out_json = root / "auto_report.json"
+            rc = verify_cloud.main([
+                "--registry", str(registry), "--repo-id", "py-auto", "--workdir", str(root),
+                "--skip-nits", "--output", str(out_json),
+            ])
+            self.assertEqual(rc, 0)
+            saved = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(saved["verify_mode"], "auto")
+            self.assertEqual(saved["detected_commands"], ["python3 -m unittest discover"])
+            self.assertEqual(saved["steps_executed"], 1)
+
+            bad_pkg_dir = root / "bad-pkg"
+            bad_pkg_dir.mkdir()
+            (bad_pkg_dir / "package.json").write_text("{not-json", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                verify_cloud.detect_verify_commands(bad_pkg_dir)
+            with self.assertRaises(SystemExit):
+                verify_cloud.main(["--registry", str(registry), "--repo-id", "py-auto", "--workdir", str(root / "missing-dir"), "--skip-nits"])
+
 
 if __name__ == "__main__":
     unittest.main()

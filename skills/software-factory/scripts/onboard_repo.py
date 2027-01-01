@@ -26,6 +26,8 @@ def _is_valid_owner_repo(repo):
     return (
         owner_part not in (".", "..")
         and name_part not in (".", "..")
+        and not owner_part.startswith("-")
+        and not name_part.startswith("-")
         and bool(SINGLE_SEGMENT_RE.fullmatch(owner_part))
         and bool(SINGLE_SEGMENT_RE.fullmatch(name_part))
     )
@@ -58,14 +60,14 @@ def parse_repo_spec(raw, default_owner=""):
     elif "/" in text:
         parts = text.strip("/").split("/")
         if len(parts) != 2:
-            raise ValueError("owner/repo 形式で指定してください（例: your-org/my-app）")
+            raise ValueError("owner/repo 形式で指定してください（例: ChibaDaigo/my-app）")
         owner = parts[0]
         repo_name = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
         candidate = f"{owner}/{repo_name}"
     else:
         owner = (default_owner or "").strip()
         if not owner:
-            raise ValueError("owner/repo 形式で指定してください（例: your-org/my-app）")
+            raise ValueError("owner/repo 形式で指定してください（例: ChibaDaigo/my-app）")
         repo_name = text[:-4] if text.endswith(".git") else text
         candidate = f"{owner}/{repo_name}"
 
@@ -165,6 +167,13 @@ def default_owner_from_registry(registry):
     return ""
 
 STACK_PRESETS = {
+    "auto": {
+        "thin_ci_checks": [],
+        "verify_commands": [],
+        "ui_verify_commands": [],
+        "proof_globs": [],
+        "verify_mode": "auto",
+    },
     "node-pnpm": {
         "thin_ci_checks": ["Lint / Typecheck", "gitleaks (secret scan)"],
         "verify_commands": ["pnpm lint", "pnpm typecheck", "pnpm test"],
@@ -216,7 +225,7 @@ def build_repo_entry(
         automerge_dependabot = integration_branch != production_branch
 
     schedule = "CRON_TZ=Asia/Tokyo 0 * * * *" if cadence == "hourly" else "CRON_TZ=Asia/Tokyo 0 9 * * *"
-    return {
+    entry = {
         "id": repo_id,
         "name": name or repo_id,
         "repo": repo,
@@ -243,6 +252,9 @@ def build_repo_entry(
         "decision_guides_template": "templates/factory-decision-guides/",
         "proof_globs": list(preset["proof_globs"]),
     }
+    if preset.get("verify_mode"):
+        entry["verify_mode"] = preset["verify_mode"]
+    return entry
 
 
 def register_repo_in_registry(registry_path, entry, update=False, dry_run=False):
@@ -366,7 +378,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Onboard a new GitHub repository into Software Factory.")
     parser.add_argument("--id", required=True, help="Short slug id (e.g. my-app)")
     parser.add_argument("--name", help="Display name (defaults to --id)")
-    parser.add_argument("--repo", required=True, help="GitHub owner/repo (e.g. your-org/my-app)")
+    parser.add_argument("--repo", required=True, help="GitHub owner/repo (e.g. ChibaDaigo/my-app)")
     parser.add_argument("--stack", choices=sorted(STACK_PRESETS.keys()), default="node-pnpm")
     parser.add_argument("--cadence", choices=["hourly", "daily"], default="hourly")
     parser.add_argument("--integration-branch", default="develop")

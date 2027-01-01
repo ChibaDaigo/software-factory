@@ -23,6 +23,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_mise  # noqa: E402
+import onboard_repo  # noqa: E402
 
 PROPOSAL_KEY_RE = re.compile(r"<!--\s*factory-proposal-key:([a-zA-Z0-9._:-]+)\s*-->")
 DEFAULT_POLICY = {
@@ -243,17 +244,88 @@ def apply_proposal_plan(repo_full_name, plan, runner=None):
     return created
 
 
+def run_multi_repo_propose(
+    registry,
+    workspace_root,
+    apply_changes=False,
+    scanner=None,
+    issues_fetcher=None,
+    applier=None,
+):
+    """Scan all registered repos present under workspace_root, isolating per-repo errors."""
+    base_dir = Path(workspace_root).resolve()
+    scan_fn = scanner or scan_repo_signals
+    fetch_fn = issues_fetcher or fetch_open_issues_with_body
+    apply_fn = applier or apply_proposal_plan
+    policy = registry.get("auto_propose_policy")
+
+    repos_out = []
+    skipped_missing = []
+    errors = []
+    for cfg in registry.get("repos", []):
+        rid = str(cfg.get("id") or "")
+        repo_full = str(cfg.get("repo") or "")
+        if not onboard_repo.REPO_ID_RE.fullmatch(rid):
+            errors.append({"repo_id": rid, "repo": repo_full, "error": f"不正な repo_id です: {rid}"})
+            continue
+        if not onboard_repo._is_valid_owner_repo(repo_full):
+            errors.append({"repo_id": rid, "repo": repo_full, "error": f"不正な repo 指定です: {repo_full}"})
+            continue
+        workdir = (base_dir / rid).resolve()
+        if workdir.parent != base_dir:
+            errors.append({"repo_id": rid, "repo": repo_full, "error": "workspace_root 外へのパスは許可されません"})
+            continue
+        if not workdir.is_dir():
+            skipped_missing.append(rid)
+            continue
+        try:
+            candidates = list(scan_fn(workdir))
+            open_issues = fetch_fn(repo_full)
+            plan = plan_proposals(candidates, open_issues=open_issues, policy=policy)
+            created = apply_fn(repo_full, plan) if apply_changes else []
+            repos_out.append({
+                "repo_id": rid,
+                "repo": repo_full,
+                "plan": plan,
+                "created": created,
+            })
+        except Exception as err:  # noqa: BLE001
+            errors.append({"repo_id": rid, "repo": repo_full, "error": str(err)})
+
+    return {
+        "dry_run": not apply_changes,
+        "workspace_root": str(base_dir),
+        "repos": repos_out,
+        "skipped_missing_workdir": skipped_missing,
+        "errors": errors,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Filter and auto-propose high-ROI Factory tickets.")
-    parser.add_argument("--repo-id", required=True, help="Registered Factory repo_id")
+    parser.add_argument("--repo-id", help="Registered Factory repo_id (omit when using --all)")
+    parser.add_argument("--all", action="store_true", help="Scan all registered repos present under --workspace-root")
+    parser.add_argument("--workspace-root", help="Directory containing <repo_id> clones (required with --all)")
     parser.add_argument("--candidates", help="Optional JSON file of candidate proposals")
     parser.add_argument("--scan-dir", help="Optional local repo directory to scan for deterministic improvement signals")
     parser.add_argument("--apply", action="store_true", help="Create GitHub Issues (defaults to dry-run)")
-    parser.add_argument("--root", help="software-factory root override")
+    parser.add_argument("--root", help="agent-utils root override")
     args = parser.parse_args(argv)
 
     root = build_mise.resolve_root(args.root)
     registry = build_mise.load_registry(root)
+
+    if args.all:
+        if args.repo_id or args.candidates or args.scan_dir:
+            raise ValueError("--all は --repo-id / --candidates / --scan-dir と併用できません")
+        if not args.workspace_root:
+            raise ValueError("--all 使用時は --workspace-root を指定する")
+        out = run_multi_repo_propose(registry, args.workspace_root, apply_changes=args.apply)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 1 if (out["errors"] and not out["repos"]) else 0
+
+    if not args.repo_id:
+        raise ValueError("--repo-id または --all を指定する")
     repo_cfg = next((r for r in registry.get("repos", []) if r["id"] == args.repo_id), None)
     if repo_cfg is None:
         raise ValueError(f"未登録の repo_id です: {args.repo_id}")
