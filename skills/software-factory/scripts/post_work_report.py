@@ -23,6 +23,8 @@ CLOSING_ISSUE_RE = re.compile(
 MAX_FIELD_LEN = 400
 MAX_VISUALS = 3
 BLOCKED_REMOVE_LABELS = ("agent-in-progress", "agent-pr-open", "agent-ready")
+HTTP_403_RE = re.compile(r'(?:HTTP\s*403\b|"status"\s*:\s*"?403\b)', re.I)
+PASSING_CONCLUSIONS = ("success", "neutral", "skipped")
 DONE_REMOVE_LABELS = ("agent-in-progress", "agent-pr-open", "agent-ready", "agent-blocked", "agent-proposal", "owner-confirmed")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 VIDEO_EXTS = {".webm", ".mp4", ".mov"}
@@ -409,6 +411,90 @@ def verify_handoff(repo_id, number, root=None, runner=None):
     }
 
 
+def _fetch_ci_checks_for_sha(repo_full, actual_sha, exec_fn):
+    """Fetch CI check entries for head SHA, falling back to Actions runs/jobs only on check-runs HTTP 403."""
+    checks_proc = exec_fn(
+        ["gh", "api", f"repos/{repo_full}/commits/{actual_sha}/check-runs?per_page=100"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if checks_proc.returncode == 0:
+        checks_payload = json.loads(checks_proc.stdout or "{}")
+        check_runs = checks_payload.get("check_runs") or []
+        total_count = int(checks_payload.get("total_count") or len(check_runs))
+        if total_count > len(check_runs):
+            raise RuntimeError(f"CI チェックが 100 件を超過しているため安全側で中断しました（total_count={total_count}）")
+        return check_runs, []
+
+    err_text = f"{checks_proc.stderr or ''}\n{checks_proc.stdout or ''}"
+    is_403 = "Resource not accessible by integration" in err_text or bool(HTTP_403_RE.search(err_text))
+    if not is_403:
+        raise RuntimeError(f"CI チェック取得失敗: {checks_proc.stderr.strip()}")
+
+    runs_proc = exec_fn(
+        ["gh", "api", f"repos/{repo_full}/actions/runs?head_sha={actual_sha}&per_page=50"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=20,
+    )
+    if runs_proc.returncode != 0:
+        raise RuntimeError(f"CI チェック取得失敗 (check-runs 403 後の actions/runs 取得も失敗): {runs_proc.stderr.strip()}")
+    runs_payload = json.loads(runs_proc.stdout or "{}")
+    workflow_runs = runs_payload.get("workflow_runs") or []
+    runs_total = int(runs_payload.get("total_count") or len(workflow_runs))
+    if runs_total > len(workflow_runs):
+        raise RuntimeError(f"Actions ワークフロー実行が 50 件を超過しているため安全側で中断しました（total_count={runs_total}）")
+
+    latest_runs = {}
+    for idx, run in enumerate(workflow_runs):
+        wf_key = run.get("workflow_id") or run.get("name") or f"run-{idx}"
+        order_key = (int(run.get("id") or 0), int(run.get("run_attempt") or 0), idx)
+        prev = latest_runs.get(wf_key)
+        if prev is None or order_key >= prev[0]:
+            latest_runs[wf_key] = (order_key, run)
+
+    normalized_jobs = []
+    workflow_issues = []
+    for _, run in latest_runs.values():
+        run_id = run.get("id")
+        run_name = str(run.get("name") or f"workflow-{run_id}")
+        run_status = run.get("status")
+        run_concl = run.get("conclusion")
+        if run_status != "completed":
+            workflow_issues.append(f"{run_name} ({run_status})")
+        elif run_concl not in PASSING_CONCLUSIONS:
+            workflow_issues.append(f"{run_name} ({run_concl or 'unknown'})")
+        if not run_id:
+            continue
+        jobs_proc = exec_fn(
+            ["gh", "api", f"repos/{repo_full}/actions/runs/{run_id}/jobs?per_page=100"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=20,
+        )
+        if jobs_proc.returncode != 0:
+            raise RuntimeError(f"Actions jobs 取得失敗 (run={run_id}): {jobs_proc.stderr.strip()}")
+        jobs_payload = json.loads(jobs_proc.stdout or "{}")
+        jobs = jobs_payload.get("jobs") or []
+        jobs_total = int(jobs_payload.get("total_count") or len(jobs))
+        if jobs_total > len(jobs):
+            raise RuntimeError(f"Actions jobs が 100 件を超過しているため安全側で中断しました (run={run_id}, total_count={jobs_total})")
+        for job in jobs:
+            normalized_jobs.append({
+                "id": job.get("id") or 0,
+                "name": job.get("name") or "",
+                "status": job.get("status"),
+                "conclusion": job.get("conclusion"),
+                "started_at": job.get("started_at") or "",
+                "completed_at": job.get("completed_at") or "",
+            })
+    return normalized_jobs, workflow_issues
+
+
 def merge_and_report_develop(
     repo_id,
     number,
@@ -441,7 +527,8 @@ def merge_and_report_develop(
     integ_branch = target.get("integration_branch", "develop")
     prod_branch = target.get("production_branch", "main")
     required_checks = list(target.get("thin_ci_checks") or [])
-    if not required_checks:
+    allow_main = target.get("allow_automerge_main") is True and integ_branch == prod_branch
+    if integ_branch == prod_branch and not required_checks:
         raise ValueError(f"{repo_id} には thin_ci_checks が未設定のため自動マージできません")
     confirm_action = action or (
         f"{integ_branch} へ自動マージして完了にしました。"
@@ -482,7 +569,6 @@ def merge_and_report_develop(
     head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or ""
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name") or repo_full
 
-    allow_main = target.get("allow_automerge_main") is True and integ_branch == prod_branch
     if base_ref == prod_branch and not allow_main:
         raise ValueError(f"本番ブランチ（{prod_branch}）への自動マージは禁止です")
     if base_ref != integ_branch:
@@ -492,20 +578,7 @@ def merge_and_report_develop(
     if actual_sha != expected_sha:
         raise ValueError(f"head SHA が一致しません（期待={expected_sha}, 実際={actual_sha}）")
 
-    checks_proc = exec_fn(
-        ["gh", "api", f"repos/{repo_full}/commits/{actual_sha}/check-runs?per_page=100"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=20,
-    )
-    if checks_proc.returncode != 0:
-        raise RuntimeError(f"CI チェック取得失敗: {checks_proc.stderr.strip()}")
-    checks_payload = json.loads(checks_proc.stdout or "{}")
-    check_runs = checks_payload.get("check_runs") or []
-    total_count = int(checks_payload.get("total_count") or len(check_runs))
-    if total_count > len(check_runs):
-        raise RuntimeError(f"CI チェックが 100 件を超過しているため安全側で中断しました（total_count={total_count}）")
+    check_runs, workflow_issues = _fetch_ci_checks_for_sha(repo_full, actual_sha, exec_fn)
     latest_by_name = {}
     for idx, cr in enumerate(check_runs):
         name = cr.get("name")
@@ -522,12 +595,20 @@ def merge_and_report_develop(
     ]
     if failed_required:
         raise RuntimeError(f"必須 Thin CI が未通過です: {', '.join(failed_required)}")
+    pending_other = [
+        name for name, (_, status, _) in latest_by_name.items()
+        if status != "completed"
+    ]
+    if pending_other:
+        raise RuntimeError(f"完了していない CI チェックがあります: {', '.join(sorted(pending_other))}")
     failed_other = [
         name for name, (_, status, concl) in latest_by_name.items()
-        if status == "completed" and concl in ("failure", "timed_out", "cancelled", "action_required")
+        if status == "completed" and concl not in PASSING_CONCLUSIONS
     ]
     if failed_other:
         raise RuntimeError(f"失敗している CI チェックがあります: {', '.join(sorted(failed_other))}")
+    if workflow_issues:
+        raise RuntimeError(f"未完了または失敗しているワークフローがあります: {', '.join(sorted(workflow_issues))}")
 
     linked_issues = set(extract_closing_issues(pr.get("body") or "", exclude_number=number))
     for explicit in closes_issues or []:

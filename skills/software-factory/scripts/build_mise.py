@@ -391,6 +391,18 @@ def classify_open_pr(pr, repo_cfg):
     max_attempts = int(repo_cfg.get("max_attempts", 2))
     is_fork = bool(pr.get("isCrossRepository"))
 
+    allow_main = (
+        repo_cfg.get("allow_automerge_main") is True
+        and integ_branch == prod_branch
+        and bool(repo_cfg.get("thin_ci_checks"))
+    )
+    can_automerge = (
+        (not is_fork)
+        and (not pr.get("isDraft"))
+        and base_ref == integ_branch
+        and ((integ_branch != prod_branch) or allow_main)
+    )
+
     if base_ref == prod_branch and prod_branch != integ_branch:
         return "done", "本番承認待ち", "warning"
     if is_fork:
@@ -398,6 +410,8 @@ def classify_open_pr(pr, repo_cfg):
     if "owner-confirmed" in labels:
         return "confirmed", "確認済み", "indigo"
     if "agent-done" in labels:
+        if can_automerge:
+            return "building", "マージ待ち", "primary"
         if base_ref == prod_branch:
             return "done", "本番承認待ち", "warning"
         return "done", "完了", "success"
@@ -551,7 +565,7 @@ def _order_repo_meta(repo_cfg):
     return {
         "integration_branch": integ,
         "production_branch": prod,
-        "can_automerge_integration": bool((integ != prod or allow_main) and has_thin_ci),
+        "can_automerge_integration": bool((integ != prod) or (allow_main and has_thin_ci)),
         "verify_mode": str(repo_cfg.get("verify_mode") or "explicit"),
     }
 

@@ -872,6 +872,99 @@ class BuildMiseTests(unittest.TestCase):
         self.assertFalse(by_num[703])
         self.assertTrue(by_num[710])
 
+    def test_recovers_stranded_agent_done_prs_on_automergeable_integration_branches(self):
+        registry = {
+            "schema_version": 1,
+            "repos": [
+                {
+                    "id": "demo-app",
+                    "name": "Demo App",
+                    "repo": "example/demo-app",
+                    "integration_branch": "develop",
+                    "production_branch": "main",
+                    "thin_ci_checks": ["Lint / Typecheck"],
+                },
+                {
+                    "id": "no-ci-dev",
+                    "name": "No CI Dev",
+                    "repo": "example/no-ci-dev",
+                    "integration_branch": "develop",
+                    "production_branch": "main",
+                    "thin_ci_checks": [],
+                },
+                {
+                    "id": "docs-main",
+                    "name": "Docs Main",
+                    "repo": "example/docs-main",
+                    "integration_branch": "main",
+                    "production_branch": "main",
+                    "thin_ci_checks": [],
+                },
+            ],
+        }
+        snapshots = {
+            "demo-app": {
+                "open_prs": [
+                    {
+                        "number": 285,
+                        "title": "Stranded done PR on develop",
+                        "baseRefName": "develop",
+                        "headRefName": "agent/issue-280",
+                        "isDraft": False,
+                        "isCrossRepository": False,
+                        "labels": [{"name": "agent-done"}],
+                    }
+                ],
+                "open_issues": [],
+                "merged_prs": [],
+            },
+            "no-ci-dev": {
+                "open_prs": [
+                    {
+                        "number": 16,
+                        "title": "Develop PR without thin_ci_checks",
+                        "baseRefName": "develop",
+                        "headRefName": "agent/issue-15",
+                        "isDraft": False,
+                        "isCrossRepository": False,
+                        "labels": [{"name": "agent-done"}],
+                    }
+                ],
+                "open_issues": [],
+                "merged_prs": [],
+            },
+            "docs-main": {
+                "open_prs": [
+                    {
+                        "number": 9,
+                        "title": "Protected main PR",
+                        "baseRefName": "main",
+                        "headRefName": "feat/docs",
+                        "isDraft": False,
+                        "isCrossRepository": False,
+                        "labels": [{"name": "agent-done"}],
+                    }
+                ],
+                "open_issues": [],
+                "merged_prs": [],
+            },
+        }
+        mise = build_mise.build_factory_mise(registry, snapshots, observed_at="2027-01-01T08:00:00Z")
+        cards = {(c["repo_id"], c["number"]): c for c in mise["cards"]}
+        self.assertEqual(cards[("demo-app", 285)]["column"], "building")
+        self.assertEqual(cards[("demo-app", 285)]["badge"], "マージ待ち")
+        self.assertEqual(cards[("no-ci-dev", 16)]["column"], "building")
+        self.assertEqual(cards[("no-ci-dev", 16)]["badge"], "マージ待ち")
+        self.assertEqual(cards[("docs-main", 9)]["column"], "done")
+        self.assertEqual(cards[("docs-main", 9)]["badge"], "本番承認待ち")
+        self.assertEqual(
+            {(o["repo_id"], o["number"], o["action"], o["can_automerge_integration"]) for o in mise["orders"]},
+            {
+                ("demo-app", 285, "heal_pr", True),
+                ("no-ci-dev", 16, "heal_pr", True),
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -328,6 +328,137 @@ class PostWorkReportTests(unittest.TestCase):
         self.assertIn("<!-- factory-work-report -->", parsed["body"])
         self.assertEqual(posted["url"], "https://example.invalid/example/demo-app/pull/241#issuecomment-1")
 
+    def test_merge_develop_falls_back_to_actions_runs_on_403_and_allows_empty_ci_only_on_develop(self):
+        import tempfile
+
+        def make_403_runner(job_conclusion="success", run_status="completed"):
+            seen = []
+
+            def runner(argv, **kwargs):
+                seen.append(" ".join(argv))
+                joined = " ".join(argv)
+                if "pulls/34/merge" in joined:
+                    return subprocess.CompletedProcess(argv, 0, stdout='{"merged": true}', stderr="")
+                if "pulls/34" in joined:
+                    return subprocess.CompletedProcess(
+                        argv,
+                        0,
+                        stdout=json.dumps({
+                            "state": "open",
+                            "draft": False,
+                            "body": "",
+                            "base": {"ref": "develop", "repo": {"full_name": "example/demo-app"}},
+                            "head": {"sha": "sha34", "repo": {"full_name": "example/demo-app"}},
+                        }),
+                        stderr="",
+                    )
+                if "check-runs" in joined:
+                    return subprocess.CompletedProcess(argv, 1, stdout="", stderr="gh: Resource not accessible by integration (HTTP 403)")
+                if "actions/runs?head_sha=sha34" in joined:
+                    runs = [
+                        {"id": 900, "workflow_id": 1, "run_attempt": 2, "name": "CI", "status": "completed", "conclusion": "failure"},
+                        {"id": 950, "workflow_id": 1, "run_attempt": 1, "name": "CI", "status": run_status, "conclusion": job_conclusion if run_status == "completed" else None},
+                    ]
+                    return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"total_count": 2, "workflow_runs": runs}), stderr="")
+                if "actions/runs/950/jobs" in joined:
+                    jobs = [
+                        {"id": 1, "name": "Lint / Typecheck", "status": run_status, "conclusion": job_conclusion if run_status == "completed" else None},
+                        {"id": 2, "name": "semgrep (SAST)", "status": "completed", "conclusion": "success"},
+                        {"id": 3, "name": "gitleaks (secret scan)", "status": "completed", "conclusion": "success"},
+                        {"id": 4, "name": "License Check (production dependencies)", "status": "completed", "conclusion": "success"},
+                    ]
+                    return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"total_count": 4, "jobs": jobs}), stderr="")
+                return subprocess.CompletedProcess(argv, 0, stdout='{"html_url": "https://example.invalid/c/34"}', stderr="")
+
+            return seen, runner
+
+        seen_ok, ok_runner = make_403_runner()
+        res = post_work_report.merge_and_report_develop("demo-app", 34, "sha34", "統合しました。", "全 CI 通過", runner=ok_runner)
+        self.assertTrue(res["merged"])
+        self.assertTrue(any("actions/runs/950/jobs" in c for c in seen_ok))
+        self.assertFalse(any("actions/runs/900/jobs" in c for c in seen_ok))
+
+        _, fail_runner = make_403_runner(job_conclusion="failure")
+        with self.assertRaises(RuntimeError):
+            post_work_report.merge_and_report_develop("demo-app", 34, "sha34", "res", "ver", runner=fail_runner)
+
+        # HTTP 500 with "403" inside SHA must NOT trigger Actions fallback
+        seen_500 = []
+
+        def http_500_runner(argv, **kwargs):
+            seen_500.append(" ".join(argv))
+            joined = " ".join(argv)
+            if "pulls/34" in joined:
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    stdout=json.dumps({
+                        "state": "open",
+                        "draft": False,
+                        "body": "",
+                        "base": {"ref": "develop", "repo": {"full_name": "example/demo-app"}},
+                        "head": {"sha": "abc403def", "repo": {"full_name": "example/demo-app"}},
+                    }),
+                    stderr="",
+                )
+            if "check-runs" in joined:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="gh: Internal Server Error on commits/abc403def/check-runs (HTTP 500)")
+            return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+        with self.assertRaises(RuntimeError):
+            post_work_report.merge_and_report_develop("demo-app", 34, "abc403def", "res", "ver", runner=http_500_runner)
+        self.assertFalse(any("actions/runs" in c for c in seen_500))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            (tmp_root / "templates").mkdir()
+            (tmp_root / "templates" / "factory-registry.json").write_text(
+                json.dumps({
+                    "schema_version": 1,
+                    "repos": [
+                        {"id": "dev-no-ci", "name": "Dev", "repo": "example/dev", "integration_branch": "develop", "production_branch": "main", "thin_ci_checks": []},
+                        {"id": "main-no-ci", "name": "Main", "repo": "example/main", "integration_branch": "main", "production_branch": "main", "allow_automerge_main": True, "thin_ci_checks": []},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            def make_dev_runner(checks=None):
+                def runner(argv, **kwargs):
+                    joined = " ".join(argv)
+                    if "pulls/10/merge" in joined:
+                        return subprocess.CompletedProcess(argv, 0, stdout='{"merged": true}', stderr="")
+                    if "pulls/10" in joined:
+                        return subprocess.CompletedProcess(
+                            argv,
+                            0,
+                            stdout=json.dumps({
+                                "state": "open",
+                                "draft": False,
+                                "body": "",
+                                "base": {"ref": "develop", "repo": {"full_name": "example/dev"}},
+                                "head": {"sha": "sha10", "repo": {"full_name": "example/dev"}},
+                            }),
+                            stderr="",
+                        )
+                    if "check-runs" in joined:
+                        items = checks or []
+                        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"total_count": len(items), "check_runs": items}), stderr="")
+                    return subprocess.CompletedProcess(argv, 0, stdout='{"html_url": "https://example.invalid/c/10"}', stderr="")
+
+                return runner
+
+            dev_res = post_work_report.merge_and_report_develop("dev-no-ci", 10, "sha10", "統合しました。", "検証通過", root=tmp_root, runner=make_dev_runner())
+            self.assertTrue(dev_res["merged"])
+
+            with self.assertRaises(RuntimeError):
+                post_work_report.merge_and_report_develop(
+                    "dev-no-ci", 10, "sha10", "res", "ver", root=tmp_root,
+                    runner=make_dev_runner([{"id": 1, "name": "ci", "status": "completed", "conclusion": "stale"}]),
+                )
+            with self.assertRaises(ValueError):
+                post_work_report.merge_and_report_develop("main-no-ci", 1, "sha1", "res", "ver", root=tmp_root, runner=make_dev_runner())
+
 
 if __name__ == "__main__":
     unittest.main()
