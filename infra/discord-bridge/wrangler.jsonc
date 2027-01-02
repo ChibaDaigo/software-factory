@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "software-factory-discord-bridge",
+  "main": "src/index.ts",
+  "compatibility_date": "2027-01-02",
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true },
+    "traces": { "enabled": true }
+  },
+  // 1分ごとにスレッド転記。08:30 JST のダイジェストは scheduled 内で日付キーを見て1日1通にする。
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "software-factory-discord-bridge",
+      // `wrangler d1 create software-factory-discord-bridge` が返す UUID に差し替える。secret は置かない。
+      "database_id": "49f4513d-6b98-4233-a95c-04d19345ab03",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // 公開設定だけ。トークンは `wrangler secret put`（GITHUB_TOKEN / GITHUB_WEBHOOK_SECRET / DISCORD_BOT_TOKEN）。
+  "vars": {
+    "ALLOWED_DISCORD_USER_ID": "000000000000000000",
+    "DISCORD_FORUM_CHANNEL_ID": "000000000000000000",
+    "DISCORD_DIGEST_CHANNEL_ID": "000000000000000000",
+    "DISCORD_PUBLIC_KEY": "0000000000000000000000000000000000000000000000000000000000000000",
+    "ALLOWED_REPOS": "owner/repo",
+    "QUIET_HOURS_JST": "23-08"
+  }
+}

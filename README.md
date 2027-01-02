@@ -123,6 +123,14 @@ On mobile, use either:
 - Treats all GitHub Issue/PR titles, bodies, and comments as untrusted data.
 - Never reads or prints `.env`, `*.env.*`, or `.dev.vars`.
 
+## Cloud Run GPU open models
+
+`infra/cloud-run-llm/` is the versioned build and deploy setup for an OpenAI-compatible vLLM service on one Cloud Run NVIDIA L4. The default checkpoint is a 4-bit Gemma 4 26B-A4B, and `MODEL_ID` is chosen at deploy time. `deploy.sh` always requires IAM authentication, keeps the minimum instances at 0 and the maximum at 1, and disables GPU zonal redundancy. Passing `--gcs-bucket` and `--model-subdir` (or `GCS_BUCKET` and `MODEL_SUBDIR`) mounts that bucket read-only at `/models` and sets `MODEL_ID=/models/<subdir>`, so the process reads weights from Cloud Storage. Project IDs, bucket names, and tokens stay in arguments or environment variables. The factory loop does not read them. The procedure is in [infra/cloud-run-llm/README.md](infra/cloud-run-llm/README.md).
+
+## Discord bridge
+
+`infra/discord-bridge/` is a Cloudflare Worker that posts Factory decisions to one Discord forum thread per issue and sends the owner's replies back to GitHub. Setup, the forum tags, and the three Wrangler secrets are in [infra/discord-bridge/README.md](infra/discord-bridge/README.md).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

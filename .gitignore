@@ -5,3 +5,5 @@ tmp/
 .env
 *.env.*
 .dev.vars
+node_modules/
+.wrangler/
