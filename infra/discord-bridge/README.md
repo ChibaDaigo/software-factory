@@ -84,9 +84,17 @@ done
 
 静音時間 `QUIET_HOURS_JST` は `wrangler.jsonc` の `vars` に `23-08`（23:00〜07:59 JST のみ `@メンション` を抑制しスレッド更新自体は止めない）として設定済みです。OS 側の集中モードで制御していて不要な場合は `00-00` にして無効化できます。
 
-## 5. コマンド登録と Interactions Endpoint 保存
+## 5. デプロイ・コマンド登録・Interactions Endpoint 保存
 
-初回デプロイ済み（`https://software-factory-discord-bridge.namihub.workers.dev`）で、8 件の Secret 登録は即時反映されます。続けて Discord Developer Portal の Interactions Endpoint URL を保存し、スラッシュコマンドを登録します。
+初回デプロイ済み（`https://software-factory-discord-bridge.namihub.workers.dev`）で、8 件の Secret 登録は即時反映されます。コードや `wrangler.jsonc` を変更して再デプロイするときは、シェル環境の `CLOUDFLARE_API_TOKEN`（Workers AI 用最小トークン）による認証エラー（`code: 10000`）を防ぐため、必ず `env -u CLOUDFLARE_API_TOKEN` を付けて OAuth で実行します。
+
+```bash
+cd ~/dev/software-factory/infra/discord-bridge
+pnpm run types
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler deploy
+```
+
+続けて Discord Developer Portal の Interactions Endpoint URL を保存し、スラッシュコマンドを登録します。
 
 ```bash
 cd ~/dev/software-factory/infra/discord-bridge
