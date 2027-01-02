@@ -42,5 +42,6 @@ class SqliteDatabase implements SqlDatabase {
 export function openTestDb(): SqlDatabase {
   const database = new DatabaseSync(":memory:");
   database.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+  database.exec(readFileSync(new URL("../migrations/0002_ai_offload.sql", import.meta.url), "utf8"));
   return new SqliteDatabase(database);
 }

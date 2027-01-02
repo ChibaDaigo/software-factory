@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { composeOwnerComment } from "../src/attachments";
+import { handleAiOffload } from "../src/ai_offload";
 import { handleDiscordInteraction, handleGitHubWebhook, runScheduled } from "../src/bridge";
 import { guardIngress, MAX_BODY_BYTES } from "../src/index";
 import { bytesToHex, verifyDiscordSignature, verifyGitHubSignature } from "../src/crypto";
@@ -915,5 +916,65 @@ describe("ingress spam guard", () => {
       },
     };
     expect(await guardIngress(okReq, "/interactions/discord", allowLimiter)).toBeNull();
+  });
+});
+
+describe("ai offload endpoint", () => {
+  it("enforces bearer auth, records neurons in D1, and returns 429 at daily cap", async () => {
+    const db = openTestDb();
+    const fakeAi = {
+      async run() {
+        return {
+          choices: [{ message: { content: '{"summary":"要約OK"}' } }],
+          usage: { neurons: 40 },
+        };
+      },
+    };
+    const deps = { db, ai: fakeAi, token: "offload-secret", now: () => new Date("2027-01-02T10:00:00Z"), cap: 60 };
+
+    const unauth = await handleAiOffload(
+      new Request("https://example.invalid/ai/offload", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer wrong" },
+        body: JSON.stringify({ prompt: "hello" }),
+      }),
+      deps,
+    );
+    expect(unauth.status).toBe(401);
+
+    const ok1 = await handleAiOffload(
+      new Request("https://example.invalid/ai/offload", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer offload-secret" },
+        body: JSON.stringify({ prompt: "summarize this" }),
+      }),
+      deps,
+    );
+    expect(ok1.status).toBe(200);
+    const body1 = await readJson(ok1);
+    expect(body1.ok).toBe(true);
+    expect(body1.neurons_used).toBe(40);
+
+    const ok2 = await handleAiOffload(
+      new Request("https://example.invalid/ai/offload", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer offload-secret" },
+        body: JSON.stringify({ prompt: "second call" }),
+      }),
+      deps,
+    );
+    expect(ok2.status).toBe(200);
+    expect((await readJson(ok2)).neurons_used).toBe(80);
+
+    const capped = await handleAiOffload(
+      new Request("https://example.invalid/ai/offload", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer offload-secret" },
+        body: JSON.stringify({ prompt: "third call" }),
+      }),
+      deps,
+    );
+    expect(capped.status).toBe(429);
+    expect((await readJson(capped)).escalation).toBe("neon");
   });
 });

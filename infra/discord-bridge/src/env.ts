@@ -10,5 +10,6 @@ declare global {
     DISCORD_DIGEST_CHANNEL_ID: string;
     DISCORD_PUBLIC_KEY: string;
     ALLOWED_REPOS: string;
+    AI_OFFLOAD_TOKEN?: string;
   }
 }

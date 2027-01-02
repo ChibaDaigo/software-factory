@@ -1,4 +1,5 @@
 import { summarizerFromAi } from "./ai";
+import { handleAiOffload } from "./ai_offload";
 import { handleDiscordInteraction, handleGitHubWebhook, runScheduled } from "./bridge";
 import type { BridgeDeps } from "./deps";
 import { assertSnowflake, parseAllowedRepos, parseQuietHours } from "./domain";
@@ -83,6 +84,16 @@ const worker = {
       const blocked = await guardIngress(request, url.pathname, env.INGRESS_LIMITER);
       if (blocked !== null) return blocked;
       return handleDiscordInteraction(request, createBridgeDeps(env, () => new Date()), ctx);
+    }
+    if (request.method === "POST" && url.pathname === "/ai/offload") {
+      const blocked = await guardIngress(request, url.pathname, env.INGRESS_LIMITER);
+      if (blocked !== null) return blocked;
+      return handleAiOffload(request, {
+        db: new D1SqlDatabase(env.DB),
+        ai: env.AI,
+        token: env.AI_OFFLOAD_TOKEN ?? "",
+        now: () => new Date(),
+      });
     }
     return new Response("not found", { status: 404 });
   },
