@@ -25,6 +25,10 @@
   "vars": {
     "QUIET_HOURS_JST": "23-08"
   },
+  // 音声メモ文字起こしとスクショ要約用 Workers AI バインディング（無料枠 10,000 Neurons/UTC日内）
+  "ai": {
+    "binding": "AI"
+  },
   // スパム POST 対策: 同一 IP × パスあたり 60 秒 60 件まで
   "ratelimits": [
     {

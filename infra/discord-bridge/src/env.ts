@@ -1,10 +1,6 @@
 export {};
 
 declare global {
-  interface BridgeAi {
-    run(model: string, input: Record<string, unknown>): Promise<unknown>;
-  }
-
   interface Env {
     GITHUB_TOKEN: string;
     GITHUB_WEBHOOK_SECRET: string;
@@ -14,6 +10,5 @@ declare global {
     DISCORD_DIGEST_CHANNEL_ID: string;
     DISCORD_PUBLIC_KEY: string;
     ALLOWED_REPOS: string;
-    AI?: BridgeAi;
   }
 }

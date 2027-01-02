@@ -15,17 +15,29 @@ function textFromAi(result: unknown): string {
   throw new BridgeError("AI の応答が不正です");
 }
 
+export interface BridgeAi {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 export function summarizerFromAi(ai: BridgeAi): AttachmentSummarizer {
   return {
-    async transcribe(bytes: Uint8Array, contentType: string): Promise<string> {
-      return textFromAi(await ai.run(WHISPER, { audio: bytes, contentType }));
+    async transcribe(bytes: Uint8Array, _contentType: string): Promise<string> {
+      return textFromAi(await ai.run(WHISPER, { audio: bytesToBase64(bytes) }));
     },
-    async describeImage(bytes: Uint8Array, contentType: string): Promise<string> {
+    async describeImage(bytes: Uint8Array, _contentType: string): Promise<string> {
       return textFromAi(
         await ai.run(VISION, {
-          image: bytes,
+          image: Array.from(bytes),
           prompt: "画面の要点を日本語で1文にしてください。",
-          contentType,
         }),
       );
     },
