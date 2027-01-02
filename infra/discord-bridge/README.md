@@ -42,7 +42,7 @@ Cloudflare 側の D1 作成（`49f4513d-6b98-4233-a95c-04d19345ab03`）、リモ
 4. General Information の **Public Key** を控える。これは秘密ではなく、後で `DISCORD_PUBLIC_KEY` に入れます。
 5. Application ID も控える。コマンド登録のときだけ使います。
 
-Interactions Endpoint URL は、デプロイ後の `https://<worker>/interactions/discord` です。先に Public Key を Worker の var へ入れてから URL を保存します。
+Interactions Endpoint URL は `https://software-factory-discord-bridge.namihub.workers.dev/interactions/discord` です。先に Public Key を Worker の var へ入れて再デプロイしてから URL を保存します。
 
 ## 2. フォーラムとダイジェスト先を作る
 
@@ -55,41 +55,40 @@ Interactions Endpoint URL は、デプロイ後の `https://<worker>/interaction
 
 朝のまとめを書くテキストチャンネルも別に作り、チャンネル ID を控えます。
 
-## 3. D1 を作る
+## 3. D1 を作る（完了済み）
+
+本環境では D1 データベース `software-factory-discord-bridge`（`49f4513d-6b98-4233-a95c-04d19345ab03`）の作成、`wrangler.jsonc` への反映、リモートマイグレーション `0001_init.sql` の適用まで完了済みです。別環境で作り直す場合のみ以下を実行します。
 
 ```bash
 cd infra/discord-bridge
 pnpm install
-pnpm exec wrangler d1 create software-factory-discord-bridge
-```
-
-表示された `database_id` を `wrangler.jsonc` の `database_id` に入れます。初期値の `00000000-0000-0000-0000-000000000000` は仮の値です。
-
-```bash
-pnpm exec wrangler d1 migrations apply software-factory-discord-bridge --remote
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler d1 create software-factory-discord-bridge
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler d1 migrations apply software-factory-discord-bridge --remote
 ```
 
 `--remote` を付けないとその場のローカル DB だけが更新されます。
 
 ## 4. 秘密と公開設定
 
-秘密は次の3つだけです。`wrangler.jsonc` やソースには書きません。
+秘密は次の3つだけです。`wrangler.jsonc` やソースには書きません。`CLOUDFLARE_API_TOKEN`（Workers AI 用最小トークン）が環境にある場合は `env -u CLOUDFLARE_API_TOKEN` を付けて OAuth で実行します。
 
 ```bash
-pnpm exec wrangler secret put GITHUB_TOKEN
-pnpm exec wrangler secret put GITHUB_WEBHOOK_SECRET
-pnpm exec wrangler secret put DISCORD_BOT_TOKEN
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put GITHUB_TOKEN
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put GITHUB_WEBHOOK_SECRET
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put DISCORD_BOT_TOKEN
 ```
 
 `GITHUB_TOKEN` は Issue の読み書きとコメントができる personal access token です。`GITHUB_WEBHOOK_SECRET` は GitHub の Webhook に入れる秘密と同じ文字列です。`DISCORD_BOT_TOKEN` は Bot のトークンです。
 
 `wrangler.jsonc` の `vars` は秘密ではない値です。自分の ID とチャンネル ID、Public Key、許可する `owner/repo` のカンマ区切り、静音時間に直します。静音時間の初期値は `23-08` で、23:00 から 08:00 直前までメンションしません。スレッドの更新自体は止まりません。
 
-## 5. デプロイとコマンド登録
+## 5. 再デプロイとコマンド登録
+
+初回デプロイ済み（`https://software-factory-discord-bridge.namihub.workers.dev`）のため、`wrangler.jsonc` の `vars` を実値へ更新したあとに再デプロイとコマンド登録を行います。
 
 ```bash
 pnpm run types
-pnpm exec wrangler deploy
+env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler deploy
 DISCORD_BOT_TOKEN=... DISCORD_APPLICATION_ID=... pnpm run register-commands
 ```
 
@@ -99,7 +98,7 @@ DISCORD_BOT_TOKEN=... DISCORD_APPLICATION_ID=... pnpm run register-commands
 
 リポジトリの Webhook を次のように作ります。
 
-- Payload URL: `https://<worker>/webhooks/github`
+- Payload URL: `https://software-factory-discord-bridge.namihub.workers.dev/webhooks/github`
 - Content type: `application/json`
 - Secret: `GITHUB_WEBHOOK_SECRET` と同じ値
 - Events: Issues、Issue comments、Pull requests
