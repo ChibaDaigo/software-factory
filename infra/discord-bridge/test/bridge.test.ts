@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { composeOwnerComment } from "../src/attachments";
 import { handleDiscordInteraction, handleGitHubWebhook, runScheduled } from "../src/bridge";
+import { guardIngress, MAX_BODY_BYTES } from "../src/index";
 import { bytesToHex, verifyDiscordSignature, verifyGitHubSignature } from "../src/crypto";
 import type { BridgeDeps, WaitUntil } from "../src/deps";
 import { isDigestDue, isQuietHour, encodeCustomId } from "../src/domain";
@@ -822,5 +823,45 @@ describe("parsers", () => {
     });
     expect(omitted.author.bot).toBe(false);
     expect(() => parseDiscordMessage({ id: "1", author: { id: OWNER }, attachments: [] })).toThrow();
+  });
+});
+
+describe("ingress spam guard", () => {
+  it("rejects non-json (415), oversized content-length (413), and rate-limited requests (429)", async () => {
+    const nonJson = new Request("https://example.invalid/webhooks/github", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "hi",
+    });
+    expect((await guardIngress(nonJson, "/webhooks/github"))?.status).toBe(415);
+
+    const huge = new Request("https://example.invalid/webhooks/github", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": String(MAX_BODY_BYTES + 1) },
+      body: "{}",
+    });
+    expect((await guardIngress(huge, "/webhooks/github"))?.status).toBe(413);
+
+    const okReq = new Request("https://example.invalid/interactions/discord", {
+      method: "POST",
+      headers: { "content-type": "application/json; charset=utf-8", "cf-connecting-ip": "203.0.113.1" },
+      body: "{}",
+    });
+    const keys: string[] = [];
+    const denyLimiter = {
+      async limit(opts: { key: string }) {
+        keys.push(opts.key);
+        return { success: false };
+      },
+    };
+    expect((await guardIngress(okReq, "/interactions/discord", denyLimiter))?.status).toBe(429);
+    expect(keys).toEqual(["203.0.113.1:/interactions/discord"]);
+
+    const allowLimiter = {
+      async limit() {
+        return { success: true };
+      },
+    };
+    expect(await guardIngress(okReq, "/interactions/discord", allowLimiter)).toBeNull();
   });
 });

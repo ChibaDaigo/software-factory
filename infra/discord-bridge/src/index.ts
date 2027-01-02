@@ -39,13 +39,49 @@ export function createBridgeDeps(env: Env, now: () => Date): BridgeDeps {
   };
 }
 
+export interface IngressRateLimiter {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export const MAX_BODY_BYTES = 512 * 1024;
+
+export async function guardIngress(
+  request: Request,
+  pathname: string,
+  limiter?: IngressRateLimiter,
+): Promise<Response | null> {
+  const contentType = request.headers.get("content-type");
+  if (contentType === null || !contentType.toLowerCase().startsWith("application/json")) {
+    return new Response("unsupported media type", { status: 415 });
+  }
+  const lengthHeader = request.headers.get("content-length");
+  if (lengthHeader !== null) {
+    const length = Number(lengthHeader);
+    if (Number.isFinite(length) && length > MAX_BODY_BYTES) {
+      return new Response("payload too large", { status: 413 });
+    }
+  }
+  if (limiter !== undefined) {
+    const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+    const outcome = await limiter.limit({ key: `${ip}:${pathname}` });
+    if (!outcome.success) {
+      return new Response("too many requests", { status: 429 });
+    }
+  }
+  return null;
+}
+
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/webhooks/github") {
+      const blocked = await guardIngress(request, url.pathname, env.INGRESS_LIMITER);
+      if (blocked !== null) return blocked;
       return handleGitHubWebhook(request, createBridgeDeps(env, () => new Date()));
     }
     if (request.method === "POST" && url.pathname === "/interactions/discord") {
+      const blocked = await guardIngress(request, url.pathname, env.INGRESS_LIMITER);
+      if (blocked !== null) return blocked;
       return handleDiscordInteraction(request, createBridgeDeps(env, () => new Date()), ctx);
     }
     return new Response("not found", { status: 404 });

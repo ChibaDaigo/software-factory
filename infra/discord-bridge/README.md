@@ -34,13 +34,13 @@ Cloudflare 側の D1 作成（`49f4513d-6b98-4233-a95c-04d19345ab03`）、リモ
 
 ## 1. Discord アプリケーションを作る
 
-1. Discord Developer Portal でアプリケーションを作り、Bot を追加する。
-2. Bot の Privileged Gateway Intents で **Message Content Intent** を有効にする。無効のままだと、1分ごとの転記が本文も添付も空で届きます。
-3. OAuth2 のインストールで Bot を自分のサーバーへ入れる。権限はフォーラムへの投稿、スレッドの管理、リアクションの追加、スラッシュコマンドです。
-4. General Information の **Public Key** を控える。これは秘密ではなく、後で `DISCORD_PUBLIC_KEY` に入れます。
-5. Application ID も控える。コマンド登録のときだけ使います。
+1. Discord Developer Portal でアプリケーションを作り、左メニューの Bot を開く。
+2. Bot の Privileged Gateway Intents で Message Content Intent を有効にする。無効のままだと、1分ごとの転記が本文も添付も空で届きます。
+3. Bot の TOKEN 欄で Reset Token を押し、1回だけ表示される Bot Token を控える。
+4. 左メニューの OAuth2 → URL Generator で ギルドインストール（Guild Install）用の招待 URL を作る。SCOPES は `bot` と `applications.commands`、BOT PERMISSIONS は `View Channels`・`Send Messages`・`Send Messages in Threads`・`Create Public Threads`・`Manage Threads`・`Add Reactions`・`Read Message History`・`Embed Links` にチェックを入れ、Generated URL を開いて自分のサーバーへ招待する。
+5. General Information で Public Key と Application ID を控える。
 
-Interactions Endpoint URL は `https://software-factory-discord-bridge.namihub.workers.dev/interactions/discord` です。先に Public Key を Worker の var へ入れて再デプロイしてから URL を保存します。
+Interactions Endpoint URL は `https://software-factory-discord-bridge.namihub.workers.dev/interactions/discord` です。先に下の 8 件の Secret 登録を済ませてから保存します。なお Discord Developer Portal の Webhooks タブは設定不要です。
 
 ## 2. フォーラムとダイジェスト先を作る
 
@@ -51,7 +51,7 @@ Interactions Endpoint URL は `https://software-factory-discord-bridge.namihub.w
 - 完了報告
 - 本番承認
 
-朝のまとめを書くテキストチャンネルも別に作り、チャンネル ID を控えます。
+朝のまとめを書くテキストチャンネルも別に作り、チャンネル ID を控えます。Discord の「ユーザー設定 → 詳細設定 → 開発者モード」を ON にし、自分のアイコンを右クリックして自分のユーザー ID（Bot ではなく本人の ID）も控えます。
 
 ## 3. D1 を作る（完了済み）
 
@@ -66,42 +66,45 @@ env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler d1 migrations apply software-fact
 
 `--remote` を付けないとその場のローカル DB だけが更新されます。
 
-## 4. 秘密と公開設定
+## 4. 秘密と設定値の登録（計 8 件）
 
-秘密は次の3つだけです。`wrangler.jsonc` やソースには書きません。`CLOUDFLARE_API_TOKEN`（Workers AI 用最小トークン）が環境にある場合は `env -u CLOUDFLARE_API_TOKEN` を付けて OAuth で実行します。
+Public リポジトリに個人 ID や許可リポ一覧を残さないため、トークンと合わせて計 8 件すべてを `wrangler secret put` で登録します。事前のシェル変数設定は不要です。
+
+事前に以下 2 つを用意します。
+- `GITHUB_TOKEN` GitHub の Settings → Developer settings → Personal access tokens → Fine-grained tokens で対象個人リポのみ選択し、`Issues`（Read and write）と `Pull requests`（Read and write）だけを付与して発行
+- `GITHUB_WEBHOOK_SECRET` 手元で `openssl rand -hex 32` により任意の乱数を 1 つ生成（下の GitHub Webhook 設定でも同じ値を使用）
 
 ```bash
-env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put GITHUB_TOKEN
-env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put GITHUB_WEBHOOK_SECRET
-env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put DISCORD_BOT_TOKEN
+cd ~/dev/software-factory/infra/discord-bridge
+for key in ALLOWED_DISCORD_USER_ID DISCORD_FORUM_CHANNEL_ID DISCORD_DIGEST_CHANNEL_ID DISCORD_PUBLIC_KEY ALLOWED_REPOS GITHUB_TOKEN GITHUB_WEBHOOK_SECRET DISCORD_BOT_TOKEN; do
+  echo "=== $key ==="
+  env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put "$key"
+done
 ```
 
-`GITHUB_TOKEN` は Issue の読み書きとコメントができる personal access token です。`GITHUB_WEBHOOK_SECRET` は GitHub の Webhook に入れる秘密と同じ文字列です。`DISCORD_BOT_TOKEN` は Bot のトークンです。
+静音時間 `QUIET_HOURS_JST` は `wrangler.jsonc` の `vars` に `23-08`（23:00〜07:59 JST のみ `@メンション` を抑制しスレッド更新自体は止めない）として設定済みです。OS 側の集中モードで制御していて不要な場合は `00-00` にして無効化できます。
 
-`wrangler.jsonc` の `vars` は秘密ではない値です。自分の ID とチャンネル ID、Public Key、許可する `owner/repo` のカンマ区切り、静音時間に直します。静音時間の初期値は `23-08` で、23:00 から 08:00 直前までメンションしません。スレッドの更新自体は止まりません。
+## 5. コマンド登録と Interactions Endpoint 保存
 
-## 5. 再デプロイとコマンド登録
-
-初回デプロイ済み（`https://software-factory-discord-bridge.namihub.workers.dev`）のため、`wrangler.jsonc` の `vars` を実値へ更新したあとに再デプロイとコマンド登録を行います。
+初回デプロイ済み（`https://software-factory-discord-bridge.namihub.workers.dev`）で、8 件の Secret 登録は即時反映されます。続けて Discord Developer Portal の Interactions Endpoint URL を保存し、スラッシュコマンドを登録します。
 
 ```bash
-pnpm run types
-env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler deploy
-DISCORD_BOT_TOKEN=... DISCORD_APPLICATION_ID=... pnpm run register-commands
+cd ~/dev/software-factory/infra/discord-bridge
+read -s "DISCORD_BOT_TOKEN?Bot Token: " && echo && read "DISCORD_APPLICATION_ID?Application ID: " && DISCORD_BOT_TOKEN="$DISCORD_BOT_TOKEN" DISCORD_APPLICATION_ID="$DISCORD_APPLICATION_ID" pnpm run register-commands && unset DISCORD_BOT_TOKEN DISCORD_APPLICATION_ID
 ```
 
 `/factory` に `inbox`、`status`、`new` が付きます。コマンドを実行できるのは `ALLOWED_DISCORD_USER_ID` だけです。
 
-## 6. GitHub Webhook
+## 6. GitHub Webhook（対象個人リポジトリごと）
 
-リポジトリの Webhook を次のように作ります。
+対象リポジトリの Settings → Webhooks → Add webhook（または `jq -n` と `gh api --input -` の一括登録）で設定します。ネスト JSON のため `gh api` の `-f 'config[...]'` 形式は使わず `--input -` を使います。
 
 - Payload URL: `https://software-factory-discord-bridge.namihub.workers.dev/webhooks/github`
 - Content type: `application/json`
 - Secret: `GITHUB_WEBHOOK_SECRET` と同じ値
-- Events: Issues、Issue comments、Pull requests
+- Events: `Issues`・`Issue comments`・`Pull requests`
 
-許可リストに無いリポジトリは受けても何もしません。
+許可リストに無いリポジトリは受けても何もしません。Worker 入口では非 JSON（HTTP 415）・512 KiB 超（HTTP 413）・同一 IP×パスで 60 秒 60 件超（HTTP 429）を署名検証前に遮断します。
 
 ## ボタン
 
