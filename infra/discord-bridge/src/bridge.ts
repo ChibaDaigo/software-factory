@@ -584,6 +584,32 @@ async function statusText(deps: BridgeDeps): Promise<string> {
   return clampDiscordContent(lines.join("\n"));
 }
 
+function helpText(): string {
+  return [
+    "**Software Factory Discord ガイド**",
+    "",
+    "**コマンド**",
+    "- `/factory inbox` — 未対応スレッドを一覧表示し、選択や「まとめて確認済み」を実行",
+    "- `/factory status` — 対象リポジトリの方針待ち・停止中・作業中・本番承認・未転記件数を表示",
+    "- `/factory new` — Issue の下書きをプレビューし、「すぐ着手」か「方針待ちで起票」で作成",
+    "- `/factory help` — この使い方を表示",
+    "",
+    "**フォーラムのスレッド返信**",
+    "- 普通に文章・スクリーンショット・音声メモを送ると、1 分以内に GitHub コメントへ転記され ✅ が付く（画像・音声は Workers AI で要約・文字起こし）",
+    "",
+    "**ボタンの使い分け**",
+    "- **確認済み**: `owner-confirmed` を付けて Issue クローズ＋スレッドアーカイブ（本番 `main` PR は閉じずラベルのみ）",
+    "- **採用して着手**: 提案へ「推奨案で着手して。」と返信し、次サイクルで自動実行",
+    "- **このまま進めて / 推奨案で着手して / 見た目はOK**: 定型コメントを返信（閉じた Issue は自動再開）",
+    "- **差し戻す**: 1 行の理由をコメント返信",
+    "- **見送り**: 1 行の理由を本文末尾へ追記してクローズ＋スレッドロック",
+    "- **やっぱり再開**: 閉じた Issue を再オープン",
+    "",
+    "**通知ルール**",
+    "- 毎朝 08:30 JST 過ぎにダイジェストを 1 通配信（23:00〜07:59 JST は `@メンション` のみ抑制）",
+  ].join("\n");
+}
+
 function autocomplete(deps: BridgeDeps, commandName: string, focused: string | null): Response {
   if (commandName !== "factory" || focused === null) return jsonResponse({ type: 8, data: { choices: [] } }, 200);
   const query = focused.toLowerCase();
@@ -652,6 +678,7 @@ export async function handleDiscordInteraction(request: Request, deps: BridgeDep
   if (interaction.kind === "command") {
     if (interaction.commandName !== "factory") return ephemeral("未対応の操作です。");
     if (interaction.subcommand === "inbox") return inbox(deps);
+    if (interaction.subcommand === "help") return ephemeral(helpText());
     if (interaction.subcommand === "status") {
       if (interaction.applicationId === null || interaction.token === null) return ephemeral("操作を続行できません。");
       const applicationId = interaction.applicationId;

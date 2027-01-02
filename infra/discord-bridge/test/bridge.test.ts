@@ -655,6 +655,33 @@ describe("discord interactions", () => {
     expect(okText).toContain("Discord 未転記 1");
     expect(Array.from(okText).length).toBeLessThanOrEqual(2000);
   });
+
+  it("returns an ephemeral usage guide for /factory help within 2000 chars", async () => {
+    const { deps, ctx } = harness("2027-01-02T08:10:00+09:00");
+    const response = await handleDiscordInteraction(
+      await discordRequest(
+        {
+          type: 2,
+          id: "help-1",
+          application_id: APP,
+          token: "token",
+          member: { user: { id: OWNER } },
+          data: { name: "factory", options: [{ type: 1, name: "help" }] },
+        },
+        deps.now(),
+        null,
+      ),
+      deps,
+      ctx,
+    );
+    const body = contentOf(await readJson(response));
+    expect(body).toContain("/factory inbox");
+    expect(body).toContain("/factory status");
+    expect(body).toContain("/factory new");
+    expect(body).toContain("/factory help");
+    expect(body).toContain("確認済み");
+    expect(Array.from(body).length).toBeLessThanOrEqual(2000);
+  });
 });
 
 describe("cron", () => {

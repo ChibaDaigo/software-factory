@@ -12,6 +12,7 @@ const command = {
   options: [
     { type: 1, name: "inbox", description: "未対応のスレッドを開く" },
     { type: 1, name: "status", description: "方針・停止・作業中の件数" },
+    { type: 1, name: "help", description: "使い方とボタンの意味を表示" },
     {
       type: 1,
       name: "new",

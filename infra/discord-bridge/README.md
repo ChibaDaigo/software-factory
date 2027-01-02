@@ -101,7 +101,7 @@ cd ~/dev/software-factory/infra/discord-bridge
 read -s "DISCORD_BOT_TOKEN?Bot Token: " && echo && read "DISCORD_APPLICATION_ID?Application ID: " && DISCORD_BOT_TOKEN="$DISCORD_BOT_TOKEN" DISCORD_APPLICATION_ID="$DISCORD_APPLICATION_ID" pnpm run register-commands && unset DISCORD_BOT_TOKEN DISCORD_APPLICATION_ID
 ```
 
-`/factory` に `inbox`、`status`、`new` が付きます。コマンドを実行できるのは `ALLOWED_DISCORD_USER_ID` だけです。
+`/factory` に `inbox`、`status`、`new`、`help` が付きます。コマンドを実行できるのは `ALLOWED_DISCORD_USER_ID` だけです。
 
 ## 6. GitHub Webhook（対象個人リポジトリごと）
 
