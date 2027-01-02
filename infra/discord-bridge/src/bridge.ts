@@ -494,10 +494,27 @@ async function inbox(deps: BridgeDeps): Promise<Response> {
   );
 }
 
+const DISCORD_CONTENT_MAX = 1900;
+
+function shortTitle(title: string, max = 50): string {
+  const chars = Array.from(title.replace(/\s+/g, " ").trim());
+  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+function formatStatusItem(item: SearchItem): string {
+  return `- [${item.repo}#${item.number}](<${item.htmlUrl}>) ${shortTitle(item.title)}`;
+}
+
 function bucketLines(label: string, items: readonly SearchItem[]): string[] {
   const lines = [`${label} ${items.length}`];
-  for (const item of items.slice(0, 5)) lines.push(`- ${item.repo}#${item.number} ${item.title} ${item.htmlUrl}`);
+  for (const item of items.slice(0, 5)) lines.push(formatStatusItem(item));
   return lines;
+}
+
+function clampDiscordContent(text: string): string {
+  const chars = Array.from(text);
+  if (chars.length <= DISCORD_CONTENT_MAX) return text;
+  return `${chars.slice(0, DISCORD_CONTENT_MAX - 8).join("")}\n…(一部省略)`;
 }
 
 async function statusText(deps: BridgeDeps): Promise<string> {
@@ -559,12 +576,12 @@ async function statusText(deps: BridgeDeps): Promise<string> {
     ...bucketLines("本番承認", production),
     `Discord 未転記 ${missing.length}`,
   ];
-  for (const item of missing.slice(0, 5)) lines.push(`- ${item.repo}#${item.number} ${item.title} ${item.htmlUrl}`);
+  for (const item of missing.slice(0, 5)) lines.push(formatStatusItem(item));
   if (failedRepos.length > 0) {
     lines.push(`取得失敗 ${failedRepos.length}`);
     for (const failed of failedRepos.slice(0, 5)) lines.push(`- ${failed}`);
   }
-  return lines.join("\n");
+  return clampDiscordContent(lines.join("\n"));
 }
 
 function autocomplete(deps: BridgeDeps, commandName: string, focused: string | null): Response {
@@ -647,7 +664,8 @@ export async function handleDiscordInteraction(request: Request, deps: BridgeDep
           } catch (error) {
             const detail = errorMessage(error);
             logError("status failed", { error: detail });
-            const hint = detail.includes("GitHub API ") ? `（${detail}）` : "";
+            const safeHint = detail.replace(/https?:\/\/\S+/g, "").slice(0, 80).trim();
+            const hint = safeHint.length > 0 ? `（${safeHint}）` : "";
             await deps.discord.editOriginal(applicationId, token, { content: `状況を取得できませんでした。${hint}` });
           }
         })(),

@@ -653,6 +653,7 @@ describe("discord interactions", () => {
     const okText = String(discord.originals[1]?.content ?? "");
     expect(okText).toContain("方針待ち 1");
     expect(okText).toContain("Discord 未転記 1");
+    expect(Array.from(okText).length).toBeLessThanOrEqual(2000);
   });
 });
 
