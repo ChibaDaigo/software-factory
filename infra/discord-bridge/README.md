@@ -14,12 +14,10 @@ Cloudflare 側の D1 作成（`49f4513d-6b98-4233-a95c-04d19345ab03`）、リモ
   - 通知用フォーラムチャンネルを作成し、タグ 4 件（`方針待ち` / `停止中` / `完了報告` / `本番承認`）を完全一致で追加してチャンネル ID を控える
   - 朝ダイジェスト用テキストチャンネルを作成してチャンネル ID を控える
   - 自分の Discord ユーザー ID を控える
-- [ ] **3. 公開設定（`wrangler.jsonc`）と秘密値（`wrangler secret put`）の反映**
-  - `wrangler.jsonc` の `vars`（`ALLOWED_DISCORD_USER_ID` / `DISCORD_FORUM_CHANNEL_ID` / `DISCORD_DIGEST_CHANNEL_ID` / `DISCORD_PUBLIC_KEY` / `ALLOWED_REPOS`）を実値へ更新する
-  - `infra/discord-bridge` で以下 3 つを登録する（`CLOUDFLARE_API_TOKEN` を外して OAuth で実行）
-    - `env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put GITHUB_TOKEN`
-    - `env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put GITHUB_WEBHOOK_SECRET`
-    - `env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put DISCORD_BOT_TOKEN`
+- [ ] **3. 設定値とトークン（計 8 件）を `wrangler secret put` で登録**
+  - Public リポジトリへ個人 ID を残さないため、以下 8 件をすべて `infra/discord-bridge` で `env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler secret put <名前>` により登録する
+    - `ALLOWED_DISCORD_USER_ID` / `DISCORD_FORUM_CHANNEL_ID` / `DISCORD_DIGEST_CHANNEL_ID` / `DISCORD_PUBLIC_KEY` / `ALLOWED_REPOS`
+    - `GITHUB_TOKEN` / `GITHUB_WEBHOOK_SECRET` / `DISCORD_BOT_TOKEN`
 - [ ] **4. 再デプロイと Discord 側 Endpoint・コマンド登録**
   - `env -u CLOUDFLARE_API_TOKEN pnpm exec wrangler deploy` で更新後の `vars` を反映する
   - Discord Developer Portal の **Interactions Endpoint URL** に `https://software-factory-discord-bridge.namihub.workers.dev/interactions/discord` を設定して保存する（先に `DISCORD_PUBLIC_KEY` の反映と再デプロイが必要）

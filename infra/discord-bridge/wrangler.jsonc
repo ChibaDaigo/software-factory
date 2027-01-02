@@ -21,13 +21,8 @@
       "migrations_dir": "migrations"
     }
   ],
-  // 公開設定だけ。トークンは `wrangler secret put`（GITHUB_TOKEN / GITHUB_WEBHOOK_SECRET / DISCORD_BOT_TOKEN）。
+  // Public リポジトリのため個人 ID や許可リポ一覧は置かず、トークンと合わせて `wrangler secret put` で管理する。
   "vars": {
-    "ALLOWED_DISCORD_USER_ID": "000000000000000000",
-    "DISCORD_FORUM_CHANNEL_ID": "000000000000000000",
-    "DISCORD_DIGEST_CHANNEL_ID": "000000000000000000",
-    "DISCORD_PUBLIC_KEY": "0000000000000000000000000000000000000000000000000000000000000000",
-    "ALLOWED_REPOS": "owner/repo",
     "QUIET_HOURS_JST": "23-08"
   }
 }
