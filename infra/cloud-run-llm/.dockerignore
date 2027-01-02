@@ -1,0 +1,6 @@
+README.md
+deploy.sh
+.env
+.env.*
+.dev.vars
+.git
