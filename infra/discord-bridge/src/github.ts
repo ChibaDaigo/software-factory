@@ -44,6 +44,8 @@ export interface GitHubClient {
   appendBody(repo: string, number: number, suffix: string): Promise<void>;
   createIssue(repo: string, title: string, body: string, labels: readonly string[]): Promise<CreatedIssue>;
   search(query: string): Promise<SearchResult>;
+  listOpenIssues(repo: string): Promise<GitHubIssue[]>;
+  listOpenPullsToBase(repo: string, base: string): Promise<SearchItem[]>;
 }
 
 function repoPath(repo: string): string {
@@ -192,6 +194,30 @@ export function createGitHubClient(token: string): GitHubClient {
     async search(query: string): Promise<SearchResult> {
       const path = `/search/issues?per_page=20&q=${encodeURIComponent(query)}`;
       return parseSearch(await githubRequest(token, path, "GET", null, []));
+    },
+    async listOpenIssues(repo: string): Promise<GitHubIssue[]> {
+      const raw = await githubRequest(token, `${repoPath(repo)}/issues?state=open&per_page=100`, "GET", null, []);
+      if (!Array.isArray(raw)) throw new BridgeError("GitHub issues 一覧が不正です");
+      return raw.map((item) => parseIssue(item));
+    },
+    async listOpenPullsToBase(repo: string, base: string): Promise<SearchItem[]> {
+      const raw = await githubRequest(
+        token,
+        `${repoPath(repo)}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`,
+        "GET",
+        null,
+        [],
+      );
+      if (!Array.isArray(raw)) throw new BridgeError("GitHub pulls 一覧が不正です");
+      const items: SearchItem[] = [];
+      for (const item of raw) {
+        if (!isRecord(item) || typeof item.number !== "number") throw new BridgeError("GitHub pull 一覧要素が不正です");
+        const title = readString(item, "title");
+        const htmlUrl = readString(item, "html_url");
+        if (title === null || htmlUrl === null) throw new BridgeError("GitHub pull 一覧要素が不正です");
+        items.push({ repo, number: item.number, title, htmlUrl });
+      }
+      return items;
     },
   };
 }

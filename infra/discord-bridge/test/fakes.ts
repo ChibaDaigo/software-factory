@@ -1,7 +1,7 @@
 import type { ComponentRow } from "../src/domain";
 import type { ForumThreadInput, DiscordClient, DiscordMessage, ThreadMessageInput, ThreadPatch } from "../src/discord";
 import { BridgeError, SearchShapeError } from "../src/errors";
-import type { CreatedIssue, GitHubClient, GitHubIssue, GitHubPull, SearchResult } from "../src/github";
+import type { CreatedIssue, GitHubClient, GitHubIssue, GitHubPull, SearchItem, SearchResult } from "../src/github";
 
 export interface FakeIssue {
   repo: string;
@@ -27,6 +27,7 @@ export class FakeGitHub implements GitHubClient {
   readonly created: Array<{ repo: string; title: string; body: string; labels: string[] }> = [];
   gets = 0;
   failComment = false;
+  failListError: Error | null = null;
   searchImpl: (query: string) => Promise<SearchResult> = async () => ({ totalCount: 0, incomplete: false, items: [] });
 
   seed(issue: FakeIssue): void {
@@ -101,6 +102,39 @@ export class FakeGitHub implements GitHubClient {
 
   async search(query: string): Promise<SearchResult> {
     return this.searchImpl(query);
+  }
+
+  async listOpenIssues(repo: string): Promise<GitHubIssue[]> {
+    if (this.failListError !== null) throw this.failListError;
+    const items: GitHubIssue[] = [];
+    for (const entry of this.issues.values()) {
+      if (entry.repo === repo && entry.state === "open") {
+        items.push({
+          number: entry.number,
+          title: entry.title,
+          body: entry.body,
+          state: entry.state,
+          htmlUrl: entry.htmlUrl,
+          labels: [...entry.labels],
+          pullRequest: entry.pullRequest,
+        });
+      }
+    }
+    return items;
+  }
+
+  async listOpenPullsToBase(repo: string, base: string): Promise<SearchItem[]> {
+    if (this.failListError !== null) throw this.failListError;
+    const items: SearchItem[] = [];
+    for (const entry of this.issues.values()) {
+      if (entry.repo === repo && entry.state === "open" && entry.pullRequest) {
+        const pull = this.pulls.get(issueKey(repo, entry.number));
+        if (pull?.baseRef === base) {
+          items.push({ repo, number: entry.number, title: entry.title, htmlUrl: entry.htmlUrl });
+        }
+      }
+    }
+    return items;
   }
 }
 

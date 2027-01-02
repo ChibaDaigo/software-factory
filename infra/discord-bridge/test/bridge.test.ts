@@ -8,10 +8,10 @@ import { isDigestDue, isQuietHour, encodeCustomId } from "../src/domain";
 import type { DiscordMessage } from "../src/discord";
 import { parseDiscordMessage } from "../src/discord";
 import { parseIssue, parseSearch } from "../src/github";
-import { SearchShapeError } from "../src/errors";
+import { BridgeError, SearchShapeError } from "../src/errors";
 import { insertThread, type IssueThread, type SqlDatabase } from "../src/store";
 import type { ThreadStatus } from "../src/domain";
-import { FakeDiscord, FakeGitHub, throwingSearch, type FakeIssue } from "./fakes";
+import { FakeDiscord, FakeGitHub, type FakeIssue } from "./fakes";
 import { openTestDb } from "./sqlite-d1";
 
 const OWNER = "123456789012345678";
@@ -607,9 +607,9 @@ describe("discord interactions", () => {
     expect(JSON.stringify(await readJson(withDone))).toContain("まとめて確認済み");
   });
 
-  it("says when GitHub search is missing total_count", async () => {
+  it("says when GitHub status listing fails and reports counts when it succeeds", async () => {
     const { deps, ctx, discord, github } = harness("2027-01-02T08:10:00+09:00");
-    github.searchImpl = () => throwingSearch();
+    github.failListError = new BridgeError("GitHub API 403 /repos/owner/repo/issues");
     const response = await handleDiscordInteraction(
       await discordRequest(
         {
@@ -628,7 +628,31 @@ describe("discord interactions", () => {
     );
     expect((await readJson(response)).type).toBe(5);
     await ctx.drain();
-    expect(discord.originals[0]?.content).toBe("状況を取得できませんでした。");
+    expect(String(discord.originals[0]?.content ?? "")).toContain("状況を取得できませんでした。");
+
+    github.failListError = null;
+    github.seed(issue(1, "open", ["agent-proposal"], false));
+    github.seed(issue(2, "open", ["agent-done"], false));
+    await handleDiscordInteraction(
+      await discordRequest(
+        {
+          type: 2,
+          id: "status-2",
+          application_id: APP,
+          token: "token",
+          member: { user: { id: OWNER } },
+          data: { name: "factory", options: [{ type: 1, name: "status" }] },
+        },
+        deps.now(),
+        null,
+      ),
+      deps,
+      ctx,
+    );
+    await ctx.drain();
+    const okText = String(discord.originals[1]?.content ?? "");
+    expect(okText).toContain("方針待ち 1");
+    expect(okText).toContain("Discord 未転記 1");
   });
 });
 

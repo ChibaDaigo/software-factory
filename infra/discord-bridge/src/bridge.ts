@@ -26,7 +26,7 @@ import {
   type LinkButtons,
   type NotifySource,
 } from "./domain";
-import type { SearchItem, SearchResult } from "./github";
+import type { SearchItem } from "./github";
 import { BridgeError } from "./errors";
 import { errorMessage, logError, logInfo } from "./log";
 import { parseDiscordInteraction, parseGitHubEvent, type ComponentInteraction, type GitHubSnapshot } from "./payload";
@@ -494,38 +494,61 @@ async function inbox(deps: BridgeDeps): Promise<Response> {
   );
 }
 
-const REPOS_PER_SEARCH = 4;
-
-async function combinedSearch(deps: BridgeDeps, filter: string): Promise<SearchResult> {
-  let totalCount = 0;
-  let incomplete = false;
-  const items: SearchItem[] = [];
-  for (let i = 0; i < deps.allowedRepos.length; i += REPOS_PER_SEARCH) {
-    const chunk = deps.allowedRepos.slice(i, i + REPOS_PER_SEARCH);
-    const repoQualifiers = chunk.map((repo) => `repo:${repo}`).join(" ");
-    const result = await deps.github.search(`${repoQualifiers} ${filter}`);
-    totalCount += result.totalCount;
-    if (result.incomplete || result.items.length < result.totalCount) incomplete = true;
-    for (const item of result.items) items.push(item);
-  }
-  return { totalCount, incomplete, items };
-}
-
-function bucketLines(label: string, result: SearchResult): string[] {
-  const lines = [`${label} ${result.totalCount}`];
-  const shown = result.items.slice(0, 5);
-  for (const item of shown) lines.push(`- ${item.repo}#${item.number} ${item.title} ${item.htmlUrl}`);
+function bucketLines(label: string, items: readonly SearchItem[]): string[] {
+  const lines = [`${label} ${items.length}`];
+  for (const item of items.slice(0, 5)) lines.push(`- ${item.repo}#${item.number} ${item.title} ${item.htmlUrl}`);
   return lines;
 }
 
 async function statusText(deps: BridgeDeps): Promise<string> {
-  const proposal = await combinedSearch(deps, "is:open is:issue label:agent-proposal -label:agent-ready");
-  const blocked = await combinedSearch(deps, "is:open label:agent-blocked");
-  const progress = await combinedSearch(deps, "is:open label:agent-in-progress");
-  const production = await combinedSearch(deps, "is:open is:pr base:main");
-  const done = await combinedSearch(deps, "is:issue label:agent-done -label:owner-confirmed");
+  const proposal: SearchItem[] = [];
+  const blocked: SearchItem[] = [];
+  const progress: SearchItem[] = [];
+  const production: SearchItem[] = [];
+  const done: SearchItem[] = [];
+  const failedRepos: string[] = [];
+
+  const results = await Promise.all(
+    deps.allowedRepos.map(async (repo) => {
+      try {
+        const [issues, mainPulls] = await Promise.all([
+          deps.github.listOpenIssues(repo),
+          deps.github.listOpenPullsToBase(repo, "main"),
+        ]);
+        return { repo, ok: true as const, issues, mainPulls };
+      } catch (error) {
+        const detail = errorMessage(error);
+        const hint = detail.startsWith("GitHub API ") ? detail.split(" ").slice(0, 3).join(" ") : detail;
+        return { repo, ok: false as const, error: hint };
+      }
+    }),
+  );
+
+  for (const entry of results) {
+    if (!entry.ok) {
+      failedRepos.push(`${entry.repo}（${entry.error}）`);
+      continue;
+    }
+    for (const pull of entry.mainPulls) production.push(pull);
+    for (const issue of entry.issues) {
+      const item: SearchItem = { repo: entry.repo, number: issue.number, title: issue.title, htmlUrl: issue.htmlUrl };
+      if (!issue.pullRequest && issue.labels.includes("agent-proposal") && !issue.labels.includes("agent-ready")) {
+        proposal.push(item);
+      }
+      if (issue.labels.includes("agent-blocked")) blocked.push(item);
+      if (issue.labels.includes("agent-in-progress")) progress.push(item);
+      if (!issue.pullRequest && issue.labels.includes("agent-done") && !issue.labels.includes("owner-confirmed")) {
+        done.push(item);
+      }
+    }
+  }
+
+  if (failedRepos.length === deps.allowedRepos.length && failedRepos.length > 0) {
+    throw new BridgeError(failedRepos[0] ?? "GitHub 取得に失敗しました");
+  }
+
   const missing: SearchItem[] = [];
-  for (const item of done.items) {
+  for (const item of done) {
     const thread = await findThread(deps.db, item.repo, item.number);
     if (!thread) missing.push(item);
   }
@@ -537,8 +560,9 @@ async function statusText(deps: BridgeDeps): Promise<string> {
     `Discord 未転記 ${missing.length}`,
   ];
   for (const item of missing.slice(0, 5)) lines.push(`- ${item.repo}#${item.number} ${item.title} ${item.htmlUrl}`);
-  if (proposal.incomplete || blocked.incomplete || progress.incomplete || production.incomplete || done.incomplete) {
-    lines.push("検索結果は一部です。");
+  if (failedRepos.length > 0) {
+    lines.push(`取得失敗 ${failedRepos.length}`);
+    for (const failed of failedRepos.slice(0, 5)) lines.push(`- ${failed}`);
   }
   return lines.join("\n");
 }
@@ -623,7 +647,7 @@ export async function handleDiscordInteraction(request: Request, deps: BridgeDep
           } catch (error) {
             const detail = errorMessage(error);
             logError("status failed", { error: detail });
-            const hint = detail.startsWith("GitHub API ") ? `（${detail.split(" ").slice(0, 3).join(" ")}）` : "";
+            const hint = detail.includes("GitHub API ") ? `（${detail}）` : "";
             await deps.discord.editOriginal(applicationId, token, { content: `状況を取得できませんでした。${hint}` });
           }
         })(),
